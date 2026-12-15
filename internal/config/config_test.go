@@ -19,6 +19,15 @@ func TestLoadFromDefaults(t *testing.T) {
 	if cfg.PollInterval != DefaultPollInterval {
 		t.Fatalf("poll = %v, want %v", cfg.PollInterval, DefaultPollInterval)
 	}
+	if !cfg.AutoUpdate {
+		t.Fatalf("AutoUpdate = false, want true")
+	}
+	if cfg.UpdateCheckInterval != DefaultUpdateCheckInterval {
+		t.Fatalf("UpdateCheckInterval = %v, want %v", cfg.UpdateCheckInterval, DefaultUpdateCheckInterval)
+	}
+	if cfg.UpdateRepo != DefaultUpdateRepo {
+		t.Fatalf("UpdateRepo = %q, want %q", cfg.UpdateRepo, DefaultUpdateRepo)
+	}
 }
 
 func TestValidateOrigin(t *testing.T) {
@@ -52,11 +61,14 @@ func TestValidateOrigin(t *testing.T) {
 
 func TestLoadFromOverrides(t *testing.T) {
 	env := map[string]string{
-		EnvOrigin:             "http://127.0.0.1:5173",
-		EnvPollSeconds:        "5", // clamped to MinPollInterval
-		EnvClientCheckSeconds: "20",
-		EnvServer:             "Liminality",
-		EnvGhostCLI:           "/custom/ghostprotocol",
+		EnvOrigin:                "http://127.0.0.1:5173",
+		EnvPollSeconds:           "5", // clamped to MinPollInterval
+		EnvClientCheckSeconds:    "20",
+		EnvServer:                "Liminality",
+		EnvGhostCLI:              "/custom/ghostprotocol",
+		EnvAutoUpdate:            "false",
+		EnvUpdateIntervalSeconds: "60", // clamped to MinUpdateCheckInterval (4h)
+		EnvUpdateRepo:            "example-org/reapers-helper",
 	}
 	cfg, err := LoadFrom(func(k string) string { return env[k] })
 	if err != nil {
@@ -73,5 +85,31 @@ func TestLoadFromOverrides(t *testing.T) {
 	}
 	if cfg.Server != "liminality" || cfg.GhostCLI != "/custom/ghostprotocol" {
 		t.Fatalf("unexpected server/cli: %+v", cfg)
+	}
+	if cfg.AutoUpdate {
+		t.Fatalf("AutoUpdate = true, want false")
+	}
+	if cfg.UpdateCheckInterval != MinUpdateCheckInterval {
+		t.Fatalf("UpdateCheckInterval = %v, want clamped %v", cfg.UpdateCheckInterval, MinUpdateCheckInterval)
+	}
+	if cfg.UpdateRepo != "example-org/reapers-helper" {
+		t.Fatalf("UpdateRepo = %q", cfg.UpdateRepo)
+	}
+}
+
+func TestValidateUpdateRepoAndAutoUpdateErrors(t *testing.T) {
+	badRepos := []string{"", "noslash", "a/b/c", "../repo", "owner/..", "owner/repo?x=1", "owner/repo name"}
+	for _, r := range badRepos {
+		if _, err := ValidateUpdateRepo(r); err == nil {
+			t.Errorf("ValidateUpdateRepo(%q) succeeded, want error", r)
+		}
+	}
+	if _, err := LoadFrom(func(k string) string {
+		if k == EnvAutoUpdate {
+			return "maybe"
+		}
+		return ""
+	}); err == nil {
+		t.Fatalf("expected error for invalid %s", EnvAutoUpdate)
 	}
 }

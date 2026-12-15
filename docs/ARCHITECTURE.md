@@ -17,7 +17,9 @@
 |   ├── internal/ghost       Read-only GhostProtocol CLI client |
 |   ├── internal/fitting     Live ship -> v3 fitting mapper     |
 |   ├── internal/killmail    Kill report -> Carbon converter    |
-|   └── internal/syncer      Client-gated background syncer     |
+|   ├── internal/syncer      Client-gated background syncer     |
+|   ├── internal/version     Build-time release semver tag      |
+|   └── internal/updater     4h GitHub Releases self-updater    |
 +---------------------------------------------------------------+
 ```
 
@@ -26,6 +28,7 @@
 1. **Client-gated polling**: `internal/procwatch` inspects OS processes directly (`/proc` on Linux, `CreateToolhelp32Snapshot` on Windows, bounded `ps` on macOS). When `exefile.exe` is not running, `ghostprotocol` is never spawned.
 2. **Low-frequency sync + deduplication**: When `exefile.exe` is running and paired, `internal/syncer` polls every 45s (configurable, minimum 15s), caches known world systems/connections per world ID, and sends deterministic `Idempotency-Key` headers on writes.
 3. **Serialized refresh rotation**: `internal/oauth.Manager` holds a mutex across access-token expiry checks and `refresh_token` rotation so concurrent requests never replay a rotated refresh token.
+4. **Rate-limited, verified self-updates**: `internal/updater` persists the last GitHub Releases check timestamp (`updater-state.json` under the user config directory) so checks happen at most once every 4 hours even across restarts, uses conditional `ETag` headers, skips drafts/prereleases, restricts download and redirect hosts to GitHub origins over HTTPS, verifies the downloaded binary against the release `.sha256` / `SHA256SUMS.txt` checksum before staging/replacing the executable, and performs a clean PID-monitored relaunch (cleaning up `.old` backups on Windows startup).
 
 ## Data Flow & Privacy Boundaries
 

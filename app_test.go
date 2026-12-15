@@ -86,13 +86,16 @@ func TestAppSubmitSitrepAndCurrentFit(t *testing.T) {
 	apiClient := arsenal.NewClient(srv.URL, oauthMgr, srv.Client())
 	ghostClient := ghost.NewClient(ghost.ResolvedCLI{Path: "/mock/gp", Exists: true}, "reapers-helper", "observe", stubRunner{})
 
-	app := newAppWithDeps(cfg, oauthMgr, apiClient, ghostClient, stubProc(true))
+	app := newAppWithDeps(cfg, oauthMgr, apiClient, ghostClient, stubProc(true), nil)
 	app.restoreSession(context.Background())
 	app.sync.SyncOnce(context.Background())
 
 	st := app.GetState()
 	if !st.Connected || st.Account == nil || st.Account.Wallet != "0x11112222" {
 		t.Fatalf("unexpected connected state: %+v", st)
+	}
+	if st.Version == "" || st.Update.State != "disabled" {
+		t.Fatalf("unexpected version/update state: version=%q update=%+v", st.Version, st.Update)
 	}
 	if st.CharacterMismatch {
 		t.Fatalf("expected matching characters, got mismatch")

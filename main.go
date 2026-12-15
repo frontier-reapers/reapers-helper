@@ -12,6 +12,7 @@ import (
 
 	"github.com/frontier-reapers/reapers-helper/internal/applog"
 	"github.com/frontier-reapers/reapers-helper/internal/config"
+	"github.com/frontier-reapers/reapers-helper/internal/updater"
 )
 
 //go:embed all:frontend/dist
@@ -21,6 +22,8 @@ var assets embed.FS
 var appIcon []byte
 
 func main() {
+	updater.HandleStartupHandoff()
+
 	closeLog, logPath, logErr := applog.SetupDefault()
 	if closeLog != nil {
 		defer closeLog()

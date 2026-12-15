@@ -71,8 +71,25 @@ body {
   color: var(--ivory);
 }
 
+.brand-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.version-pill {
+  font-size: 10px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
 .brand span {
   font-size: 11px;
+}
+
+.update-banner {
+  margin: 12px 16px 0;
 }
 
 .grid {

@@ -50,11 +50,12 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
+          VERSION_LDFLAG="-X github.com/frontier-reapers/reapers-helper/internal/version.Version=${{ github.ref_name }}"
           if [ "${{ runner.os }}" = "Windows" ]; then
-            "$(go env GOPATH)/bin/wails" build -s -skipbindings -nosyncgomod -m -o "${{ matrix.artifact }}"
+            "$(go env GOPATH)/bin/wails" build -s -skipbindings -nosyncgomod -m -ldflags "${VERSION_LDFLAG}" -o "${{ matrix.artifact }}"
             mv "build/bin/${{ matrix.artifact }}" "dist/${{ matrix.artifact }}"
           else
-            go build -tags "${{ matrix.tags }}" -ldflags "${{ matrix.ldflags }}" -o "dist/${{ matrix.artifact }}" .
+            go build -tags "${{ matrix.tags }}" -ldflags "${{ matrix.ldflags }} ${VERSION_LDFLAG}" -o "dist/${{ matrix.artifact }}" .
           fi
           if command -v sha256sum >/dev/null 2>&1; then
             sha256sum "dist/${{ matrix.artifact }}" > "dist/${{ matrix.artifact }}.sha256"

@@ -66,7 +66,33 @@
     latestState = state;
     if (!state) return;
 
+    const verEl = el("version-label");
+    if (verEl) {
+      verEl.textContent = state.version || "dev";
+    }
     el("origin-label").textContent = state.origin || "";
+
+    const upd = state.update || {};
+    const updBanner = el("update-banner");
+    if (updBanner) {
+      if (upd.state === "downloading" || upd.state === "applying" || upd.state === "restarting") {
+        setAlert(updBanner, upd.message || "Updating Reapers Helper…", "info");
+        updBanner.classList.add("update-banner");
+      } else if (upd.state === "updated") {
+        setAlert(updBanner, upd.message || "Update installed — please restart Reapers Helper.", "ok");
+        updBanner.classList.add("update-banner");
+      } else if (upd.state === "error") {
+        setAlert(
+          updBanner,
+          upd.error ? `Auto-update error: ${upd.error}` : (upd.message || "Auto-update failed."),
+          "warn"
+        );
+        updBanner.classList.add("update-banner");
+      } else {
+        setAlert(updBanner, "", "info");
+        updBanner.classList.add("update-banner");
+      }
+    }
 
     const badge = el("api-badge");
     if (state.connected) {

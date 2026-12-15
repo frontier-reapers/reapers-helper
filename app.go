@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -21,10 +22,13 @@ import (
 	"github.com/frontier-reapers/reapers-helper/internal/oauth"
 	"github.com/frontier-reapers/reapers-helper/internal/procwatch"
 	"github.com/frontier-reapers/reapers-helper/internal/syncer"
+	"github.com/frontier-reapers/reapers-helper/internal/updater"
+	"github.com/frontier-reapers/reapers-helper/internal/version"
 )
 
 // AppState is the complete snapshot pushed to the Wails WebView UI.
 type AppState struct {
+	Version           string                    `json:"version"`
 	Origin            string                    `json:"origin"`
 	Connected         bool                      `json:"connected"`
 	AuthBusy          bool                      `json:"authBusy"`
@@ -33,6 +37,7 @@ type AppState struct {
 	GrantedScopes     []string                  `json:"grantedScopes,omitempty"`
 	CharacterMismatch bool                      `json:"characterMismatch"`
 	Sync              syncer.Status             `json:"sync"`
+	Update            updater.Status            `json:"update"`
 }
 
 // SitrepFormInput is submitted by the basic SITREP submission form.
@@ -58,6 +63,7 @@ type App struct {
 	api      *arsenal.Client
 	ghost    *ghost.Client
 	sync     *syncer.Syncer
+	updater  *updater.Updater
 
 	mu          sync.Mutex
 	ctx         context.Context
@@ -80,7 +86,13 @@ func NewApp(cfg config.Config) *App {
 	apiClient := arsenal.NewClient(cfg.Origin, oauthMgr, nil)
 	cli := ghost.ResolveCLI(cfg.GhostCLI, cfg.Server)
 	ghostClient := ghost.NewClient(cli, cfg.ProgramName, cfg.GhostScopes, ghost.ExecRunner{})
-	return newAppWithDeps(cfg, oauthMgr, apiClient, ghostClient, procwatch.NewOSChecker())
+	upd := updater.New(updater.Options{
+		Enabled:        cfg.AutoUpdate,
+		Repo:           cfg.UpdateRepo,
+		CurrentVersion: version.Version,
+		CheckInterval:  cfg.UpdateCheckInterval,
+	})
+	return newAppWithDeps(cfg, oauthMgr, apiClient, ghostClient, procwatch.NewOSChecker(), upd)
 }
 
 func newAppWithDeps(
@@ -89,12 +101,19 @@ func newAppWithDeps(
 	apiClient *arsenal.Client,
 	ghostClient *ghost.Client,
 	proc procwatch.Checker,
+	upd *updater.Updater,
 ) *App {
 	a := &App{
 		cfg:      cfg,
 		oauthMgr: oauthMgr,
 		api:      apiClient,
 		ghost:    ghostClient,
+		updater:  upd,
+	}
+	if upd != nil {
+		upd.SetOnStatus(func(_ updater.Status) {
+			a.emitState()
+		})
 	}
 	a.sync = syncer.New(syncer.Options{
 		ProcChecker:         proc,
@@ -128,6 +147,15 @@ func (a *App) startup(ctx context.Context) {
 
 	go a.restoreSession(loopCtx)
 	go a.sync.Run(loopCtx)
+	if a.updater != nil {
+		a.updater.SetOnRestart(func() {
+			runtime.Quit(ctx)
+			time.AfterFunc(5*time.Second, func() {
+				os.Exit(0)
+			})
+		})
+		go a.updater.Run(loopCtx)
+	}
 }
 
 // shutdown is called by Wails before the application exits.
@@ -175,9 +203,16 @@ func (a *App) restoreSession(ctx context.Context) {
 	a.emitState()
 }
 
-// GetState returns the current application connection, identity, and sync status.
+// GetState returns the current application connection, identity, sync, and update status.
 func (a *App) GetState() AppState {
 	syncSt := a.sync.Status()
+	updSt := updater.Status{
+		State:          "disabled",
+		CurrentVersion: version.Version,
+	}
+	if a.updater != nil {
+		updSt = a.updater.Status()
+	}
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -191,6 +226,7 @@ func (a *App) GetState() AppState {
 		!strings.EqualFold(acctCopy.Name, syncSt.SelectedCharacter)
 
 	return AppState{
+		Version:           version.Version,
 		Origin:            a.cfg.Origin,
 		Connected:         a.connected,
 		AuthBusy:          a.authBusy,
@@ -199,6 +235,7 @@ func (a *App) GetState() AppState {
 		GrantedScopes:     a.oauthMgr.GrantedScopes(),
 		CharacterMismatch: mismatch,
 		Sync:              syncSt,
+		Update:            updSt,
 	}
 }
 

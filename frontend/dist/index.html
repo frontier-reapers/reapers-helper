@@ -12,7 +12,10 @@
     <div class="brand">
       <img class="brand-icon" src="appicon.png" alt="" width="32" height="32">
       <div class="brand-text">
-        <h1>REAPERS HELPER</h1>
+        <div class="brand-title-row">
+          <h1>REAPERS HELPER</h1>
+          <span id="version-label" class="version-pill mono muted">dev</span>
+        </div>
         <span id="origin-label" class="mono muted">https://arsenal.reapers.win</span>
       </div>
     </div>
@@ -21,6 +24,8 @@
       <button id="btn-logout" class="btn btn-secondary" type="button" hidden>Log Out</button>
     </div>
   </header>
+
+  <div id="update-banner" class="alert update-banner" role="status" aria-live="polite" hidden></div>
 
   <main class="grid">
     <section class="card" aria-labelledby="heading-status">

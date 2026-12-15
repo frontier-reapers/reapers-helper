@@ -15,10 +15,11 @@ Built with **Go** and **Wails v2** (native OS WebView: WebView2 on Windows, WKWe
 - **Basic Helper Actions**:
   - **Submit Current Fit**: Reads active ship sections, modules, and links via GhostProtocol (`list_sections`, `list_modules`, `list_module_links`), maps arbitrary composite hulls against the embedded Stillness static catalog (`v3` schema), previews them on demand in a 3D Three.js modal (**Preview**), and submits to Reapers Arsenal.
   - **Submit Intel SITREP**: Basic submission-only form (no SITREP viewer) pre-linked to your current solar system.
+- **Automatic Self-Updates**: Release builds check official GitHub Releases for `frontier-reapers/reapers-helper` at most once every 4 hours (persisted across restarts, using conditional `ETag` requests), verify the downloaded binary's SHA-256 checksum against the release checksum asset, replace the executable, and relaunch automatically. Local `"dev"` builds skip auto-update checks.
 
 ## Security & Transparency
 
-- **Zero hidden telemetry**: Reapers Helper talks only to your local `ghostprotocol` CLI and the configured Reapers Arsenal origin.
+- **Zero hidden telemetry**: Reapers Helper talks only to your local `ghostprotocol` CLI, the configured Reapers Arsenal origin, and (at most once every 4 hours in release builds, unless disabled) GitHub Releases (`api.github.com` / `github.com` / `*.githubusercontent.com`) to check for and verify application updates.
 - **OS Keychain only**: Refresh and access tokens are never written to plaintext files or logs.
 - **Logging out revokes access**: Clicking **Log Out** sends RFC 7009 token revocation to `/api/oauth/revoke` and deletes the keychain entry.
 - **Exact OAuth scopes requested**: `account:read map:read map:write killboard:read killboard:write fittings:read fittings:write intel:read intel:write` (you can inspect and narrow scopes on the Reapers Arsenal consent screen).
@@ -32,6 +33,9 @@ Built with **Go** and **Wails v2** (native OS WebView: WebView2 on Windows, WKWe
 | `EVE_FRONTIER_SERVER` | `stillness` | EVE Frontier server directory (`stillness` or `liminality`). |
 | `REAPERS_HELPER_POLL_SECONDS` | `45` | Background sync cadence in seconds when the game client is open (minimum `15`). |
 | `REAPERS_HELPER_CLIENT_CHECK_SECONDS` | `15` | Cadence in seconds for checking whether `exefile.exe` is running (minimum `5`). |
+| `REAPERS_HELPER_AUTO_UPDATE` | `true` | Enable/disable automatic GitHub Releases self-updates (`true`/`false`, `1`/`0`). |
+| `REAPERS_HELPER_UPDATE_INTERVAL_SECONDS` | `14400` | Cadence in seconds between GitHub Releases update checks (enforced minimum `14400` / 4 hours). |
+| `REAPERS_HELPER_UPDATE_REPO` | `frontier-reapers/reapers-helper` | GitHub `owner/repo` checked for official releases. |
 
 ## Building from Source
 

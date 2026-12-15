@@ -32,15 +32,27 @@ const (
 
 	// MinPollInterval prevents accidental high-frequency polling against local CLI or API rate limits.
 	MinPollInterval = 15 * time.Second
+
+	// DefaultUpdateRepo is the GitHub owner/repository checked for official releases.
+	DefaultUpdateRepo = "frontier-reapers/reapers-helper"
+
+	// DefaultUpdateCheckInterval is the cadence for checking GitHub Releases for updates.
+	DefaultUpdateCheckInterval = 4 * time.Hour
+
+	// MinUpdateCheckInterval enforces checking GitHub Releases at most once every 4 hours.
+	MinUpdateCheckInterval = 4 * time.Hour
 )
 
 // EnvOrigin overrides the Reapers Arsenal API origin for development or staging.
 const (
-	EnvOrigin             = "REAPERS_ARSENAL_ORIGIN"
-	EnvPollSeconds        = "REAPERS_HELPER_POLL_SECONDS"
-	EnvClientCheckSeconds = "REAPERS_HELPER_CLIENT_CHECK_SECONDS"
-	EnvGhostCLI           = "GHOSTPROTOCOL_CLI"
-	EnvServer             = "EVE_FRONTIER_SERVER"
+	EnvOrigin                = "REAPERS_ARSENAL_ORIGIN"
+	EnvPollSeconds           = "REAPERS_HELPER_POLL_SECONDS"
+	EnvClientCheckSeconds    = "REAPERS_HELPER_CLIENT_CHECK_SECONDS"
+	EnvGhostCLI              = "GHOSTPROTOCOL_CLI"
+	EnvServer                = "EVE_FRONTIER_SERVER"
+	EnvAutoUpdate            = "REAPERS_HELPER_AUTO_UPDATE"
+	EnvUpdateIntervalSeconds = "REAPERS_HELPER_UPDATE_INTERVAL_SECONDS"
+	EnvUpdateRepo            = "REAPERS_HELPER_UPDATE_REPO"
 )
 
 // Config holds validated runtime configuration for Reapers Helper.
@@ -52,6 +64,9 @@ type Config struct {
 	Server              string
 	PollInterval        time.Duration
 	ClientCheckInterval time.Duration
+	AutoUpdate          bool
+	UpdateCheckInterval time.Duration
+	UpdateRepo          string
 }
 
 // Load reads configuration from the process environment.
@@ -84,6 +99,23 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		server = DefaultServer
 	}
 
+	autoUpdate, err := parseBool(getenv(EnvAutoUpdate), true, EnvAutoUpdate)
+	if err != nil {
+		return Config{}, err
+	}
+	updateInterval, err := parseDurationSeconds(getenv(EnvUpdateIntervalSeconds), DefaultUpdateCheckInterval, MinUpdateCheckInterval, EnvUpdateIntervalSeconds)
+	if err != nil {
+		return Config{}, err
+	}
+	updateRepoRaw := strings.TrimSpace(getenv(EnvUpdateRepo))
+	if updateRepoRaw == "" {
+		updateRepoRaw = DefaultUpdateRepo
+	}
+	updateRepo, err := ValidateUpdateRepo(updateRepoRaw)
+	if err != nil {
+		return Config{}, err
+	}
+
 	return Config{
 		Origin:              origin,
 		ProgramName:         DefaultProgramName,
@@ -92,6 +124,9 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		Server:              server,
 		PollInterval:        pollInterval,
 		ClientCheckInterval: checkInterval,
+		AutoUpdate:          autoUpdate,
+		UpdateCheckInterval: updateInterval,
+		UpdateRepo:          updateRepo,
 	}, nil
 }
 
@@ -146,4 +181,41 @@ func parseDurationSeconds(raw string, fallback, minVal time.Duration, name strin
 		d = minVal
 	}
 	return d, nil
+}
+
+func parseBool(raw string, fallback bool, name string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return fallback, nil
+	case "1", "true", "yes", "on":
+		return true, nil
+	case "0", "false", "no", "off":
+		return false, nil
+	default:
+		return false, fmt.Errorf("invalid %s: must be true/false or 1/0", name)
+	}
+}
+
+// ValidateUpdateRepo verifies that repo is a safe GitHub "owner/repo" identifier.
+func ValidateUpdateRepo(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	parts := strings.Split(trimmed, "/")
+	if len(parts) != 2 || !isValidRepoSegment(parts[0]) || !isValidRepoSegment(parts[1]) {
+		return "", fmt.Errorf("invalid %s: must be owner/repo", EnvUpdateRepo)
+	}
+	return trimmed, nil
+}
+
+func isValidRepoSegment(s string) bool {
+	if s == "" || s == "." || s == ".." {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
