@@ -245,6 +245,9 @@ func TestSelfUpdateEndToEndAndChecksumMismatch(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil && resolved != "" {
+		dir = resolved
+	}
 	exePath := filepath.Join(dir, assetName)
 	oldBinary := []byte("old-reapers-helper-binary-v0.1.0")
 	if err := os.WriteFile(exePath, oldBinary, 0o755); err != nil {
@@ -336,7 +339,7 @@ func TestSelfUpdateEndToEndAndChecksumMismatch(t *testing.T) {
 		t.Fatalf("expected relaunch (%v) and restart (%v)", relaunched.Load(), restarted.Load())
 	}
 	if gotExe != exePath || len(gotArgs) != 1 || gotArgs[0] != "--flag" || gotPID != os.Getpid() {
-		t.Fatalf("unexpected relaunch args: exe=%q args=%v pid=%d", gotExe, gotArgs, gotPID)
+		t.Fatalf("unexpected relaunch args: exe=%q wantExe=%q args=%v pid=%d", gotExe, exePath, gotArgs, gotPID)
 	}
 	if st := uGood.Status(); st.State != "restarting" || st.LatestVersion != "v0.2.0" {
 		t.Fatalf("unexpected final status: %+v", st)
