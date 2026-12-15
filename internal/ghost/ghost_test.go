@@ -3,6 +3,7 @@ package ghost
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -87,5 +88,36 @@ func TestListClientsPairAndTelemetry(t *testing.T) {
 	info, err := c.GetMapInfo(ctx, "Reaper One", "30000001")
 	if err != nil || info.SpectralClass != "G" || info.PlanetCount == nil || *info.PlanetCount != 6 {
 		t.Fatalf("GetMapInfo = (%+v, %v)", info, err)
+	}
+}
+
+func TestListClientsProbesPairingWhenListOmitsPrograms(t *testing.T) {
+	runner := fakeRunner{fn: func(name string, args []string, stdin []byte) ([]byte, []byte, error) {
+		if len(args) == 1 && args[0] == "list" {
+			return []byte(`[
+				{"character_id":2112120164,"character_name":"Scetrov","pid":28128},
+				{"character_id":2112120165,"character_name":"AltChar","pid":28129}
+			]`), nil, nil
+		}
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, "--character Scetrov") && strings.Contains(joined, "catalog") {
+			return []byte(`{"commands":[],"events":[]}`), nil, nil
+		}
+		return nil, []byte(`{"code":-32001,"data":{"code":"not_paired"},"message":"This program is not paired with the character in session"}`), errors.New("exit status 1")
+	}}
+
+	c := NewClient(ResolvedCLI{Path: "/mock/ghostprotocol", Exists: true}, "reapers-helper", "observe", runner)
+	clients, err := c.ListClients(context.Background())
+	if err != nil {
+		t.Fatalf("ListClients: %v", err)
+	}
+	if len(clients) != 2 {
+		t.Fatalf("expected 2 clients, got %d", len(clients))
+	}
+	if !clients[0].Paired || clients[0].CharacterName != "Scetrov" {
+		t.Fatalf("expected Scetrov to be paired, got %+v", clients[0])
+	}
+	if clients[1].Paired || clients[1].CharacterName != "AltChar" {
+		t.Fatalf("expected AltChar to be unpaired, got %+v", clients[1])
 	}
 }

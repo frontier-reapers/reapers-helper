@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
+	"path"
 	"runtime"
 	"strconv"
 	"strings"
@@ -176,7 +176,7 @@ func ResolveCLIWith(
 	case "darwin":
 		for _, s := range servers {
 			for _, bin := range []string{"ghostprotocol", "armyofone", "swarm"} {
-				candidates = append(candidates, candidate{filepath.Join(home, "Library", "Application Support", "EVE Frontier", s, "bin64", bin), s})
+				candidates = append(candidates, candidate{path.Join(home, "Library", "Application Support", "EVE Frontier", s, "bin64", bin), s})
 			}
 		}
 		for _, bin := range []string{"ghostprotocol", "armyofone", "swarm"} {
@@ -186,7 +186,7 @@ func ResolveCLIWith(
 		if wp := strings.TrimSpace(winePrefix); wp != "" {
 			for _, s := range servers {
 				for _, bin := range []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"} {
-					candidates = append(candidates, candidate{filepath.Join(wp, "drive_c", "CCP", "EVE Frontier", s, "bin64", bin), s})
+					candidates = append(candidates, candidate{path.Join(wp, "drive_c", "CCP", "EVE Frontier", s, "bin64", bin), s})
 				}
 			}
 		}
@@ -305,8 +305,16 @@ func (c *Client) ListClients(ctx context.Context) ([]GameClient, error) {
 				break
 			}
 		}
-		if b, ok := row["paired"].(bool); ok && b && len(progs) == 0 {
+		b, hasPairedBool := row["paired"].(bool)
+		if hasPairedBool && b && len(progs) == 0 {
 			paired = true
+		}
+		// GhostProtocol CLI 1.0+ `list` omits paired program metadata; probe `--groups api catalog` to verify pairing.
+		if !paired && !hasPairedBool && row["paired_programs"] == nil && row["programs"] == nil && name != "" {
+			if c.probePaired(ctx, name) {
+				paired = true
+				progs = append(progs, c.program)
+			}
 		}
 		clients = append(clients, GameClient{
 			CharacterID:   id,
@@ -316,6 +324,13 @@ func (c *Client) ListClients(ctx context.Context) ([]GameClient, error) {
 		})
 	}
 	return clients, nil
+}
+
+func (c *Client) probePaired(ctx context.Context, character string) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err := c.execCLI(probeCtx, []string{"--character", character, "--program", c.program, "--groups", "api", "catalog"}, nil)
+	return err == nil
 }
 
 // Pair runs `ghostprotocol --character <CHAR> pair --program <NAME> --scopes observe`.
