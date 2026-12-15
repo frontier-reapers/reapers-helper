@@ -10,12 +10,82 @@ Built with **Go** and **Wails v2** (native OS WebView: WebView2 on Windows, WKWe
 
 - **Minimal GhostProtocol permissions (`observe` only)**: Pairs read-only with the local EVE Frontier client. It cannot fly your ship, touch your cargo, or sign wallet transactions.
 - **Minimal resource footprint**: Monitors whether `exefile.exe` (or `EVE Frontier` on macOS) is running using native OS process inspection. When the game is closed, Reapers Helper stays idle and never invokes GhostProtocol. When open, it syncs on a low-frequency background timer (default 45s) with in-memory deduplication.
+- **Minimize to system tray on close**: Closing the window hides Reapers Helper to the system tray by default (`REAPERS_HELPER_MINIMIZE_TO_TRAY=true`) so background syncing keeps running. Use the tray icon menu (**Show Reapers Helper** / **Quit Reapers Helper**) or the **Quit** button in the top bar to exit completely.
 - **Transparent OAuth 2.1 + PKCE sign-in**: Authenticates via your system browser against [Reapers Arsenal](https://arsenal.reapers.win) (`https://arsenal.reapers.win`, overridable via `REAPERS_ARSENAL_ORIGIN` for local dev), displays the connected EVE Frontier wallet and submission character, and stores all OAuth tokens exclusively in your **OS keychain** (Windows Credential Manager, macOS Keychain, Linux Secret Service).
 - **Background Map & Killmail Sync**: Syncs discovered star-map systems, system survey metadata, stargate connections, and (where documented) kill reports to Reapers Arsenal.
 - **Basic Helper Actions**:
   - **Submit Current Fit**: Reads active ship sections, modules, and links via GhostProtocol (`list_sections`, `list_modules`, `list_module_links`), maps arbitrary composite hulls against the embedded Stillness static catalog (`v3` schema), previews them on demand in a 3D Three.js modal (**Preview**), and submits to Reapers Arsenal.
   - **Submit Intel SITREP**: Basic submission-only form (no SITREP viewer) pre-linked to your current solar system.
 - **Automatic Self-Updates**: Release builds check official GitHub Releases for `frontier-reapers/reapers-helper` at most once every 4 hours (persisted across restarts, using conditional `ETag` requests), verify the downloaded binary's SHA-256 checksum against the release checksum asset, replace the executable, and relaunch automatically. Local `"dev"` builds skip auto-update checks.
+
+## Installation & Setup
+
+### 1. Download from GitHub Releases
+
+Download the binary for your operating system from the [latest GitHub Release](https://github.com/frontier-reapers/reapers-helper/releases/latest):
+
+| Platform | Architecture | Release Asset |
+| --- | --- | --- |
+| Windows | x64 (`amd64`) | `reapers-helper-windows-amd64.exe` |
+| macOS | Apple Silicon (`arm64`) | `reapers-helper-darwin-arm64` |
+| Linux | x64 (`amd64`) | `reapers-helper-linux-amd64` |
+
+Each release also attaches `SHA256SUMS.txt` and per-artifact `.sha256` checksum files. Prebuilt binaries are currently unsigned, so Windows SmartScreen or macOS Gatekeeper may prompt on first launch.
+
+#### Windows
+
+1. Download `reapers-helper-windows-amd64.exe` (and optionally `reapers-helper-windows-amd64.exe.sha256`).
+2. Move the executable to a permanent, user-writable folder (for example `%LOCALAPPDATA%\ReapersHelper\reapers-helper.exe`) so automatic self-updates can replace it cleanly.
+3. *(Optional)* Verify the SHA-256 checksum in PowerShell:
+   ```powershell
+   Get-FileHash .\reapers-helper-windows-amd64.exe -Algorithm SHA256
+   Get-Content .\reapers-helper-windows-amd64.exe.sha256
+   ```
+4. Double-click the executable to launch it (Windows 10/11 includes the required WebView2 runtime). If Windows SmartScreen appears because the binary is unsigned, choose **More info** -> **Run anyway**.
+
+#### macOS (Apple Silicon)
+
+1. Download `reapers-helper-darwin-arm64` (and optionally `reapers-helper-darwin-arm64.sha256`) into a user-writable folder such as `~/Applications/ReapersHelper/`.
+2. *(Optional)* Verify the checksum and make the binary executable:
+   ```bash
+   shasum -a 256 -c reapers-helper-darwin-arm64.sha256
+   chmod +x ./reapers-helper-darwin-arm64
+   ```
+3. If macOS Gatekeeper blocks the unsigned binary on first launch, clear the quarantine attribute or allow it in **System Settings -> Privacy & Security -> Open Anyway**:
+   ```bash
+   xattr -d com.apple.quarantine ./reapers-helper-darwin-arm64
+   ./reapers-helper-darwin-arm64
+   ```
+
+#### Linux (x64)
+
+1. Ensure runtime dependencies are installed: `gtk3` and `webkit2gtk-4.1` (for example `libgtk-3-0` and `libwebkit2gtk-4.1-0` on Debian/Ubuntu), a Secret Service keyring daemon (for OS keychain token storage), and StatusNotifier tray support if using minimize-to-tray.
+2. Download `reapers-helper-linux-amd64` (and optionally `reapers-helper-linux-amd64.sha256`) into a user-writable directory such as `~/.local/bin/` so automatic self-updates can replace it.
+3. *(Optional)* Verify the checksum, make the binary executable, and launch it:
+   ```bash
+   sha256sum -c reapers-helper-linux-amd64.sha256
+   chmod +x ./reapers-helper-linux-amd64
+   ./reapers-helper-linux-amd64
+   ```
+
+### 2. Enable Ghost Protocol in the EVE Frontier Client
+
+Reapers Helper reads ship and star-map telemetry exclusively through the local `ghostprotocol` CLI installed alongside EVE Frontier. That CLI only responds when external programs are enabled inside the game client:
+
+1. Launch **EVE Frontier** and log in to your character.
+2. Open the in-game **Settings** menu (press `Esc`).
+3. Navigate to **Ghost Protocol**.
+4. Enable **Allow External Programs**.
+
+> If you play on a non-default server directory or have `ghostprotocol` installed in a custom path, set `EVE_FRONTIER_SERVER` (`stillness` by default, or `liminality`) or `GHOSTPROTOCOL_CLI` before launching Reapers Helper.
+
+### 3. Sign In & Pair
+
+1. Launch **Reapers Helper**.
+2. Click **Log In** in the top bar to authenticate in your browser with [Reapers Arsenal](https://arsenal.reapers.win) via OAuth 2.1 + PKCE (you can inspect and narrow the requested scopes on the consent screen).
+3. With EVE Frontier running and logged into a character, select your local character under **Connection & Identity -> GhostProtocol (observe)**.
+4. Click **Pair (observe)**, then approve the read-only (`observe`) pairing prompt inside the EVE Frontier client.
+5. Once paired, **Background Sync** automatically syncs discovered star-map systems, surveys, stargate connections, and supported kill reports while the client is open. Closing the window minimizes Reapers Helper to the system tray; use the tray icon menu or the top-bar **Quit** button to exit completely.
 
 ## Security & Transparency
 
@@ -36,6 +106,7 @@ Built with **Go** and **Wails v2** (native OS WebView: WebView2 on Windows, WKWe
 | `REAPERS_HELPER_AUTO_UPDATE` | `true` | Enable/disable automatic GitHub Releases self-updates (`true`/`false`, `1`/`0`). |
 | `REAPERS_HELPER_UPDATE_INTERVAL_SECONDS` | `14400` | Cadence in seconds between GitHub Releases update checks (enforced minimum `14400` / 4 hours). |
 | `REAPERS_HELPER_UPDATE_REPO` | `frontier-reapers/reapers-helper` | GitHub `owner/repo` checked for official releases. |
+| `REAPERS_HELPER_MINIMIZE_TO_TRAY` | `true` | Hide the window to the system tray on close instead of exiting (`true`/`false`, `1`/`0`). |
 
 ## Building from Source
 
@@ -59,10 +130,6 @@ go build -tags "desktop,production,webkit2_41" -ldflags "-s -w" -o dist/reapers-
 # Or build via Wails CLI
 wails build
 ```
-
-### Prebuilt Releases
-
-Prebuilt Windows, macOS, and Linux binaries on GitHub Releases are currently unsigned, so Windows SmartScreen or macOS Gatekeeper may prompt on first launch. Verify downloads using the attached `SHA256SUMS.txt` or per-artifact `.sha256` checksum files.
 
 ## Deferred Features
 

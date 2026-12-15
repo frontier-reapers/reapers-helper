@@ -23,6 +23,9 @@ var (
 	procGetClassNameW          = modUser32.NewProc("GetClassNameW")
 	procSendMessageW           = modUser32.NewProc("SendMessageW")
 	procDestroyIcon            = modUser32.NewProc("DestroyIcon")
+	procShowWindow             = modUser32.NewProc("ShowWindow")
+	procIsIconic               = modUser32.NewProc("IsIconic")
+	procSetForegroundWindow    = modUser32.NewProc("SetForegroundWindow")
 )
 
 const (
@@ -37,6 +40,9 @@ const (
 
 	iconResourceFormatVer = 0x00030000
 	wailsWindowClassName  = "wailsWindow"
+
+	swShow    = 5
+	swRestore = 9
 )
 
 func getSystemMetricOr(index, fallback int) int {
@@ -124,4 +130,22 @@ func applyWindowIcon() func() {
 			procDestroyIcon.Call(hBig)
 		}
 	}
+}
+
+func focusMainWindow() {
+	hwnd := findWailsWindowHWND()
+	if hwnd == 0 {
+		return
+	}
+	iconic, _, _ := procIsIconic.Call(hwnd)
+	if iconic != 0 {
+		procShowWindow.Call(hwnd, swRestore)
+	} else {
+		procShowWindow.Call(hwnd, swShow)
+	}
+	procSetForegroundWindow.Call(hwnd)
+}
+
+func windowsTrayIconEntry(size int) ([]byte, error) {
+	return selectICOEntry(windowsAppIconICO, size)
 }

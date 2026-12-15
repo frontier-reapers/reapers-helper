@@ -53,6 +53,7 @@ const (
 	EnvAutoUpdate            = "REAPERS_HELPER_AUTO_UPDATE"
 	EnvUpdateIntervalSeconds = "REAPERS_HELPER_UPDATE_INTERVAL_SECONDS"
 	EnvUpdateRepo            = "REAPERS_HELPER_UPDATE_REPO"
+	EnvMinimizeToTray        = "REAPERS_HELPER_MINIMIZE_TO_TRAY"
 )
 
 // Config holds validated runtime configuration for Reapers Helper.
@@ -67,6 +68,7 @@ type Config struct {
 	AutoUpdate          bool
 	UpdateCheckInterval time.Duration
 	UpdateRepo          string
+	MinimizeToTray      bool
 }
 
 // Load reads configuration from the process environment.
@@ -115,6 +117,10 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	minimizeToTray, err := parseBool(getenv(EnvMinimizeToTray), true, EnvMinimizeToTray)
+	if err != nil {
+		return Config{}, err
+	}
 
 	return Config{
 		Origin:              origin,
@@ -127,6 +133,7 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		AutoUpdate:          autoUpdate,
 		UpdateCheckInterval: updateInterval,
 		UpdateRepo:          updateRepo,
+		MinimizeToTray:      minimizeToTray,
 	}, nil
 }
 

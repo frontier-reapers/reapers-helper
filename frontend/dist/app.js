@@ -3,9 +3,57 @@
   let latestState = null;
   let cachedCatalog = null;
   let activePreview = null;
+  const panelManualState = new Map();
+  let layoutRafId = 0;
 
   function api() {
     return window.go && window.go.main && window.go.main.App;
+  }
+
+  function setPanelCollapsed(section, collapsed) {
+    if (!section) return;
+    section.classList.toggle("is-collapsed", collapsed);
+    const toggle = section.querySelector(".card-toggle");
+    if (toggle) {
+      toggle.setAttribute("aria-expanded", String(!collapsed));
+    }
+  }
+
+  function layoutPanelsForViewport() {
+    layoutRafId = 0;
+    const panels = Array.from(document.querySelectorAll("section.card[data-panel]"));
+    if (panels.length === 0) return;
+
+    const activeEl = document.activeElement;
+    const autoPanels = [];
+
+    for (const section of panels) {
+      const id = section.dataset.panel;
+      const focusPinned =
+        !!activeEl && section.contains(activeEl) && !activeEl.classList.contains("card-toggle");
+      const manual = panelManualState.get(id);
+
+      if (focusPinned || manual === "open") {
+        setPanelCollapsed(section, false);
+      } else if (manual === "closed") {
+        setPanelCollapsed(section, true);
+      } else {
+        setPanelCollapsed(section, true);
+        autoPanels.push(section);
+      }
+    }
+
+    for (const section of autoPanels) {
+      setPanelCollapsed(section, false);
+      if (document.documentElement.scrollHeight > window.innerHeight + 2) {
+        setPanelCollapsed(section, true);
+      }
+    }
+  }
+
+  function schedulePanelLayout() {
+    if (layoutRafId) return;
+    layoutRafId = window.requestAnimationFrame(layoutPanelsForViewport);
   }
 
   function truncateWallet(wallet) {
@@ -18,11 +66,13 @@
       node.hidden = true;
       node.textContent = "";
       node.className = "alert";
+      schedulePanelLayout();
       return;
     }
     node.hidden = false;
     node.textContent = text;
     node.className = "alert alert-" + (kind || "info");
+    schedulePanelLayout();
   }
 
   function setDefaultSitrepTime() {
@@ -199,6 +249,7 @@
     el("btn-submit-fit").disabled = !(canSubmit && fitReady);
     el("btn-inspect-fit").disabled = !fitReady;
     el("btn-preview-fit").disabled = !fitReady;
+    schedulePanelLayout();
   }
 
   async function init() {
@@ -221,6 +272,30 @@
         setAlert(el("auth-error"), String(err), "error");
       }
     });
+
+    el("btn-quit").addEventListener("click", async () => {
+      const btn = el("btn-quit");
+      btn.disabled = true;
+      try {
+        if (api() && api().Quit) {
+          await api().Quit();
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.querySelectorAll("section.card[data-panel] .card-toggle").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const section = btn.closest("section.card[data-panel]");
+        if (!section) return;
+        const willCollapse = !section.classList.contains("is-collapsed");
+        setPanelCollapsed(section, willCollapse);
+        panelManualState.set(section.dataset.panel, willCollapse ? "closed" : "open");
+      });
+    });
+
+    window.addEventListener("resize", schedulePanelLayout);
 
     el("game-char-select").addEventListener("change", async (e) => {
       const st = await api().SelectGameCharacter(e.target.value);
@@ -371,6 +446,7 @@
       const initial = await api().GetState();
       render(initial);
     }
+    schedulePanelLayout();
   }
 
   window.addEventListener("DOMContentLoaded", init);

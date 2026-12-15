@@ -22,131 +22,160 @@
     <div class="auth-actions">
       <button id="btn-login" class="btn btn-primary" type="button">Log In</button>
       <button id="btn-logout" class="btn btn-secondary" type="button" hidden>Log Out</button>
+      <button id="btn-quit" class="btn btn-danger" type="button" title="Quit Reapers Helper completely" aria-label="Quit Reapers Helper">Quit</button>
     </div>
   </header>
 
   <div id="update-banner" class="alert update-banner" role="status" aria-live="polite" hidden></div>
 
   <main class="grid">
-    <section class="card" aria-labelledby="heading-status">
+    <section class="card" data-panel="status" aria-labelledby="heading-status">
       <div class="card-head">
-        <h2 id="heading-status">Connection &amp; Identity</h2>
+        <h2 id="heading-status">
+          <button class="card-toggle" type="button" aria-expanded="true" aria-controls="panel-body-status">
+            <span class="card-chevron" aria-hidden="true">▾</span>
+            <span>Connection &amp; Identity</span>
+          </button>
+        </h2>
         <span id="api-badge" class="badge badge-off" role="status" aria-live="polite">Disconnected</span>
       </div>
 
-      <div id="auth-error" class="alert alert-error" role="alert" hidden></div>
-      <div id="mismatch-warning" class="alert alert-warn" role="status" aria-live="polite" hidden>
-        Local EVE Frontier character differs from your Reapers Arsenal submission character. Submissions will be attributed to your connected Reapers Arsenal character.
+      <div id="panel-body-status" class="card-body">
+        <div id="auth-error" class="alert alert-error" role="alert" hidden></div>
+        <div id="mismatch-warning" class="alert alert-warn" role="status" aria-live="polite" hidden>
+          Local EVE Frontier character differs from your Reapers Arsenal submission character. Submissions will be attributed to your connected Reapers Arsenal character.
+        </div>
+
+        <dl class="kv">
+          <dt>Connected Wallet</dt>
+          <dd id="wallet-value" class="mono muted">Not signed in</dd>
+
+          <dt>Submission Character</dt>
+          <dd id="submission-char-value" class="mono muted">—</dd>
+
+          <dt>EVE Frontier Client</dt>
+          <dd id="client-status-value" class="mono muted">Idle (exefile.exe not detected)</dd>
+
+          <dt>GhostProtocol (observe)</dt>
+          <dd class="inline-row">
+            <select id="game-char-select" aria-label="Local EVE Frontier Character" disabled></select>
+            <button id="btn-pair" class="btn btn-secondary btn-sm" type="button" hidden>Pair (observe)</button>
+          </dd>
+        </dl>
       </div>
-
-      <dl class="kv">
-        <dt>Connected Wallet</dt>
-        <dd id="wallet-value" class="mono muted">Not signed in</dd>
-
-        <dt>Submission Character</dt>
-        <dd id="submission-char-value" class="mono muted">—</dd>
-
-        <dt>EVE Frontier Client</dt>
-        <dd id="client-status-value" class="mono muted">Idle (exefile.exe not detected)</dd>
-
-        <dt>GhostProtocol (observe)</dt>
-        <dd class="inline-row">
-          <select id="game-char-select" aria-label="Local EVE Frontier Character" disabled></select>
-          <button id="btn-pair" class="btn btn-secondary btn-sm" type="button" hidden>Pair (observe)</button>
-        </dd>
-      </dl>
     </section>
 
-    <section class="card" aria-labelledby="heading-sync">
+    <section class="card" data-panel="sync" aria-labelledby="heading-sync">
       <div class="card-head">
-        <h2 id="heading-sync">Background Sync</h2>
+        <h2 id="heading-sync">
+          <button class="card-toggle" type="button" aria-expanded="true" aria-controls="panel-body-sync">
+            <span class="card-chevron" aria-hidden="true">▾</span>
+            <span>Background Sync</span>
+          </button>
+        </h2>
         <div class="btn-group">
           <button id="btn-pause" class="btn btn-secondary btn-sm" type="button">Pause</button>
           <button id="btn-sync-now" class="btn btn-secondary btn-sm" type="button">Sync Now</button>
         </div>
       </div>
 
-      <p id="sync-message" class="status-line" role="status" aria-live="polite">Idle</p>
-      <div id="sync-error" class="alert alert-error" role="alert" hidden></div>
-      <div id="killmail-note" class="alert alert-info" role="status" aria-live="polite" hidden></div>
+      <div id="panel-body-sync" class="card-body">
+        <p id="sync-message" class="status-line" role="status" aria-live="polite">Idle</p>
+        <div id="sync-error" class="alert alert-error" role="alert" hidden></div>
+        <div id="killmail-note" class="alert alert-info" role="status" aria-live="polite" hidden></div>
 
-      <dl class="kv kv-compact">
-        <dt>Active World</dt>
-        <dd id="world-value" class="mono muted">—</dd>
-        <dt>Current System</dt>
-        <dd id="system-value" class="mono muted">—</dd>
-        <dt>Last Sync</dt>
-        <dd id="last-sync-value" class="mono muted">—</dd>
-      </dl>
+        <dl class="kv kv-compact">
+          <dt>Active World</dt>
+          <dd id="world-value" class="mono muted">—</dd>
+          <dt>Current System</dt>
+          <dd id="system-value" class="mono muted">—</dd>
+          <dt>Last Sync</dt>
+          <dd id="last-sync-value" class="mono muted">—</dd>
+        </dl>
 
-      <div class="counters">
-        <div class="counter"><span id="cnt-systems" class="mono">0</span><small>Systems</small></div>
-        <div class="counter"><span id="cnt-surveys" class="mono">0</span><small>Surveys</small></div>
-        <div class="counter"><span id="cnt-gates" class="mono">0</span><small>Gates</small></div>
-        <div class="counter"><span id="cnt-kills" class="mono">0</span><small>Killmails</small></div>
+        <div class="counters">
+          <div class="counter"><span id="cnt-systems" class="mono">0</span><small>Systems</small></div>
+          <div class="counter"><span id="cnt-surveys" class="mono">0</span><small>Surveys</small></div>
+          <div class="counter"><span id="cnt-gates" class="mono">0</span><small>Gates</small></div>
+          <div class="counter"><span id="cnt-kills" class="mono">0</span><small>Killmails</small></div>
+        </div>
       </div>
     </section>
 
-    <section class="card" aria-labelledby="heading-fit">
+    <section class="card" data-panel="fit" aria-labelledby="heading-fit">
       <div class="card-head">
-        <h2 id="heading-fit">Submit Current Fit</h2>
+        <h2 id="heading-fit">
+          <button class="card-toggle" type="button" aria-expanded="true" aria-controls="panel-body-fit">
+            <span class="card-chevron" aria-hidden="true">▾</span>
+            <span>Submit Current Fit</span>
+          </button>
+        </h2>
         <span class="mono muted small">Composite hull v3</span>
       </div>
-      <form id="fit-form" class="form">
-        <div class="form-row">
-          <label>
-            <span>Fit Name</span>
-            <input id="fit-name" type="text" maxlength="80" placeholder="Optional (defaults to ship name)">
-          </label>
-          <label>
-            <span>Notes</span>
-            <input id="fit-notes" type="text" maxlength="500" placeholder="Optional fitting notes">
-          </label>
-        </div>
-        <div class="btn-group">
-          <button id="btn-inspect-fit" class="btn btn-secondary" type="button">Inspect Ship Fit</button>
-          <button id="btn-preview-fit" class="btn btn-secondary" type="button">Preview</button>
-          <button id="btn-submit-fit" class="btn btn-primary" type="submit">Submit Current Fit</button>
-        </div>
-        <div id="fit-feedback" class="alert" role="status" aria-live="polite" hidden></div>
-      </form>
+      <div id="panel-body-fit" class="card-body">
+        <form id="fit-form" class="form">
+          <div class="form-row">
+            <label>
+              <span>Fit Name</span>
+              <input id="fit-name" type="text" maxlength="80" placeholder="Optional (defaults to ship name)">
+            </label>
+            <label>
+              <span>Notes</span>
+              <input id="fit-notes" type="text" maxlength="500" placeholder="Optional fitting notes">
+            </label>
+          </div>
+          <div class="btn-group">
+            <button id="btn-inspect-fit" class="btn btn-secondary" type="button">Inspect Ship Fit</button>
+            <button id="btn-preview-fit" class="btn btn-secondary" type="button">Preview</button>
+            <button id="btn-submit-fit" class="btn btn-primary" type="submit">Submit Current Fit</button>
+          </div>
+          <div id="fit-feedback" class="alert" role="status" aria-live="polite" hidden></div>
+        </form>
+      </div>
     </section>
 
-    <section class="card" aria-labelledby="heading-sitrep">
+    <section class="card" data-panel="sitrep" aria-labelledby="heading-sitrep">
       <div class="card-head">
-        <h2 id="heading-sitrep">Submit Intel SITREP</h2>
+        <h2 id="heading-sitrep">
+          <button class="card-toggle" type="button" aria-expanded="true" aria-controls="panel-body-sitrep">
+            <span class="card-chevron" aria-hidden="true">▾</span>
+            <span>Submit Intel SITREP</span>
+          </button>
+        </h2>
         <span id="sitrep-system-pill" class="mono muted small">System: none</span>
       </div>
-      <form id="sitrep-form" class="form">
-        <label>
-          <span>Observed Fact *</span>
-          <textarea id="sitrep-fact" rows="3" maxlength="2000" required placeholder="What was observed in space?"></textarea>
-        </label>
-        <div class="form-row">
+      <div id="panel-body-sitrep" class="card-body">
+        <form id="sitrep-form" class="form">
           <label>
-            <span>Subject Character (optional)</span>
-            <input id="sitrep-subject" type="text" maxlength="120" placeholder="Pilot or corp name">
+            <span>Observed Fact *</span>
+            <textarea id="sitrep-fact" rows="3" maxlength="2000" required placeholder="What was observed in space?"></textarea>
           </label>
-          <label>
-            <span>Assembly ID (optional)</span>
-            <input id="sitrep-assembly" type="text" maxlength="66" placeholder="0x...">
-          </label>
-        </div>
-        <div class="form-row">
-          <label>
-            <span>Observed At (UTC)</span>
-            <input id="sitrep-time" type="datetime-local">
-          </label>
-          <label>
-            <span>Evidence Note (optional)</span>
-            <input id="sitrep-evidence" type="text" maxlength="500" placeholder="e.g. D-scan / visual">
-          </label>
-        </div>
-        <div class="btn-group">
-          <button id="btn-submit-sitrep" class="btn btn-primary" type="submit">Submit SITREP</button>
-        </div>
-        <div id="sitrep-feedback" class="alert" role="status" aria-live="polite" hidden></div>
-      </form>
+          <div class="form-row">
+            <label>
+              <span>Subject Character (optional)</span>
+              <input id="sitrep-subject" type="text" maxlength="120" placeholder="Pilot or corp name">
+            </label>
+            <label>
+              <span>Assembly ID (optional)</span>
+              <input id="sitrep-assembly" type="text" maxlength="66" placeholder="0x...">
+            </label>
+          </div>
+          <div class="form-row">
+            <label>
+              <span>Observed At (UTC)</span>
+              <input id="sitrep-time" type="datetime-local">
+            </label>
+            <label>
+              <span>Evidence Note (optional)</span>
+              <input id="sitrep-evidence" type="text" maxlength="500" placeholder="e.g. D-scan / visual">
+            </label>
+          </div>
+          <div class="btn-group">
+            <button id="btn-submit-sitrep" class="btn btn-primary" type="submit">Submit SITREP</button>
+          </div>
+          <div id="sitrep-feedback" class="alert" role="status" aria-live="polite" hidden></div>
+        </form>
+      </div>
     </section>
   </main>
 

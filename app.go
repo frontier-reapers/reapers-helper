@@ -22,6 +22,7 @@ import (
 	"github.com/frontier-reapers/reapers-helper/internal/oauth"
 	"github.com/frontier-reapers/reapers-helper/internal/procwatch"
 	"github.com/frontier-reapers/reapers-helper/internal/syncer"
+	"github.com/frontier-reapers/reapers-helper/internal/tray"
 	"github.com/frontier-reapers/reapers-helper/internal/updater"
 	"github.com/frontier-reapers/reapers-helper/internal/version"
 )
@@ -36,6 +37,7 @@ type AppState struct {
 	Account           *arsenal.AccountCharacter `json:"account,omitempty"`
 	GrantedScopes     []string                  `json:"grantedScopes,omitempty"`
 	CharacterMismatch bool                      `json:"characterMismatch"`
+	MinimizeToTray    bool                      `json:"minimizeToTray"`
 	Sync              syncer.Status             `json:"sync"`
 	Update            updater.Status            `json:"update"`
 }
@@ -65,15 +67,22 @@ type App struct {
 	sync     *syncer.Syncer
 	updater  *updater.Updater
 
-	mu          sync.Mutex
-	ctx         context.Context
-	loopStop    context.CancelFunc
-	iconCleanup func()
-	connected   bool
-	authBusy    bool
-	authError   string
-	account     *arsenal.AccountCharacter
-	emitFn      func(event string, data any)
+	mu           sync.Mutex
+	ctx          context.Context
+	loopStop     context.CancelFunc
+	iconCleanup  func()
+	trayHandle   *tray.Handle
+	trayActive   bool
+	quitting     bool
+	connected    bool
+	authBusy     bool
+	authError    string
+	account      *arsenal.AccountCharacter
+	emitFn       func(event string, data any)
+	startTrayFn  func(tray.Options) (*tray.Handle, error)
+	hideWindowFn func()
+	showWindowFn func()
+	quitFn       func()
 }
 
 // NewApp wires up production dependencies for the desktop GUI.
@@ -104,11 +113,12 @@ func newAppWithDeps(
 	upd *updater.Updater,
 ) *App {
 	a := &App{
-		cfg:      cfg,
-		oauthMgr: oauthMgr,
-		api:      apiClient,
-		ghost:    ghostClient,
-		updater:  upd,
+		cfg:         cfg,
+		oauthMgr:    oauthMgr,
+		api:         apiClient,
+		ghost:       ghostClient,
+		updater:     upd,
+		startTrayFn: tray.Start,
 	}
 	if upd != nil {
 		upd.SetOnStatus(func(_ updater.Status) {
@@ -141,20 +151,97 @@ func (a *App) startup(ctx context.Context) {
 			runtime.EventsEmit(ctx, event, data)
 		}
 	}
+	if a.hideWindowFn == nil {
+		a.hideWindowFn = func() {
+			runtime.WindowHide(ctx)
+		}
+	}
+	if a.showWindowFn == nil {
+		a.showWindowFn = func() {
+			runtime.WindowUnminimise(ctx)
+			runtime.WindowShow(ctx)
+			focusMainWindow()
+		}
+	}
+	if a.quitFn == nil {
+		a.quitFn = func() {
+			runtime.Quit(ctx)
+		}
+	}
+	startTray := a.startTrayFn
 	loopCtx, cancel := context.WithCancel(ctx)
 	a.loopStop = cancel
 	a.mu.Unlock()
+
+	if startTray != nil {
+		handle, err := startTray(tray.Options{
+			Title:           "Reapers Helper",
+			Tooltip:         "Reapers Helper",
+			IconPNG:         appIcon,
+			WindowsIconData: windowsTrayIconEntry,
+			OnShow:          a.ShowWindow,
+			OnQuit:          a.Quit,
+		})
+		if err == nil && handle != nil {
+			a.mu.Lock()
+			a.trayHandle = handle
+			a.trayActive = true
+			a.mu.Unlock()
+		} else {
+			log.Printf("WARN system tray unavailable (%v); closing window will exit", err)
+			a.mu.Lock()
+			a.trayActive = false
+			a.mu.Unlock()
+		}
+	}
 
 	go a.restoreSession(loopCtx)
 	go a.sync.Run(loopCtx)
 	if a.updater != nil {
 		a.updater.SetOnRestart(func() {
-			runtime.Quit(ctx)
+			a.Quit()
 			time.AfterFunc(5*time.Second, func() {
 				os.Exit(0)
 			})
 		})
 		go a.updater.Run(loopCtx)
+	}
+}
+
+// beforeClose intercepts window close requests and minimizes to the system tray
+// unless Quit has been explicitly requested or minimize-to-tray is disabled/unavailable.
+func (a *App) beforeClose(_ context.Context) bool {
+	a.mu.Lock()
+	shouldHide := !a.quitting && a.cfg.MinimizeToTray && a.trayActive
+	hide := a.hideWindowFn
+	a.mu.Unlock()
+	if shouldHide {
+		if hide != nil {
+			hide()
+		}
+		return true
+	}
+	return false
+}
+
+// ShowWindow restores and focuses the main Reapers Helper window.
+func (a *App) ShowWindow() {
+	a.mu.Lock()
+	show := a.showWindowFn
+	a.mu.Unlock()
+	if show != nil {
+		show()
+	}
+}
+
+// Quit explicitly terminates Reapers Helper instead of minimizing to the tray.
+func (a *App) Quit() {
+	a.mu.Lock()
+	a.quitting = true
+	quit := a.quitFn
+	a.mu.Unlock()
+	if quit != nil {
+		quit()
 	}
 }
 
@@ -165,9 +252,15 @@ func (a *App) shutdown(_ context.Context) {
 	a.loopStop = nil
 	iconCleanup := a.iconCleanup
 	a.iconCleanup = nil
+	trayHandle := a.trayHandle
+	a.trayHandle = nil
+	a.trayActive = false
 	a.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if trayHandle != nil {
+		trayHandle.Stop()
 	}
 	if iconCleanup != nil {
 		iconCleanup()
@@ -234,6 +327,7 @@ func (a *App) GetState() AppState {
 		Account:           acctCopy,
 		GrantedScopes:     a.oauthMgr.GrantedScopes(),
 		CharacterMismatch: mismatch,
+		MinimizeToTray:    a.cfg.MinimizeToTray && a.trayActive,
 		Sync:              syncSt,
 		Update:            updSt,
 	}

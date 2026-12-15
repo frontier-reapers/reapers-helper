@@ -43,8 +43,8 @@ func main() {
 		Title:     "Reapers Helper",
 		Width:     760,
 		Height:    720,
-		MinWidth:  640,
-		MinHeight: 580,
+		MinWidth:  380,
+		MinHeight: 280,
 		BackgroundColour: &options.RGBA{
 			R: 17,
 			G: 21,
@@ -54,8 +54,9 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
-		OnStartup:  app.startup,
-		OnShutdown: app.shutdown,
+		OnStartup:     app.startup,
+		OnBeforeClose: app.beforeClose,
+		OnShutdown:    app.shutdown,
 		Bind: []any{
 			app,
 		},

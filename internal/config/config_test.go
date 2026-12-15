@@ -28,6 +28,9 @@ func TestLoadFromDefaults(t *testing.T) {
 	if cfg.UpdateRepo != DefaultUpdateRepo {
 		t.Fatalf("UpdateRepo = %q, want %q", cfg.UpdateRepo, DefaultUpdateRepo)
 	}
+	if !cfg.MinimizeToTray {
+		t.Fatalf("MinimizeToTray = false, want true")
+	}
 }
 
 func TestValidateOrigin(t *testing.T) {
@@ -69,6 +72,7 @@ func TestLoadFromOverrides(t *testing.T) {
 		EnvAutoUpdate:            "false",
 		EnvUpdateIntervalSeconds: "60", // clamped to MinUpdateCheckInterval (4h)
 		EnvUpdateRepo:            "example-org/reapers-helper",
+		EnvMinimizeToTray:        "false",
 	}
 	cfg, err := LoadFrom(func(k string) string { return env[k] })
 	if err != nil {
@@ -95,6 +99,9 @@ func TestLoadFromOverrides(t *testing.T) {
 	if cfg.UpdateRepo != "example-org/reapers-helper" {
 		t.Fatalf("UpdateRepo = %q", cfg.UpdateRepo)
 	}
+	if cfg.MinimizeToTray {
+		t.Fatalf("MinimizeToTray = true, want false")
+	}
 }
 
 func TestValidateUpdateRepoAndAutoUpdateErrors(t *testing.T) {
@@ -111,5 +118,13 @@ func TestValidateUpdateRepoAndAutoUpdateErrors(t *testing.T) {
 		return ""
 	}); err == nil {
 		t.Fatalf("expected error for invalid %s", EnvAutoUpdate)
+	}
+	if _, err := LoadFrom(func(k string) string {
+		if k == EnvMinimizeToTray {
+			return "maybe"
+		}
+		return ""
+	}); err == nil {
+		t.Fatalf("expected error for invalid %s", EnvMinimizeToTray)
 	}
 }

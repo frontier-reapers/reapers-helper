@@ -13,6 +13,7 @@ import (
 	"github.com/frontier-reapers/reapers-helper/internal/ghost"
 	"github.com/frontier-reapers/reapers-helper/internal/keychain"
 	"github.com/frontier-reapers/reapers-helper/internal/oauth"
+	"github.com/frontier-reapers/reapers-helper/internal/tray"
 )
 
 type stubProc bool
@@ -113,4 +114,103 @@ func TestAppSubmitSitrepAndCurrentFit(t *testing.T) {
 	if err != nil || rep.ID != "rep-uuid" {
 		t.Fatalf("SubmitSitrep = (%+v, %v)", rep, err)
 	}
+}
+
+func TestAppMinimizeToTrayAndQuit(t *testing.T) {
+	newTestApp := func(minimizeToTray bool, startTray func(tray.Options) (*tray.Handle, error)) (*App, *int, *int, *int) {
+		hideCalls := 0
+		showCalls := 0
+		quitCalls := 0
+
+		store := keychain.NewMemoryStore()
+		cfg := config.Config{
+			Origin:              "https://arsenal.reapers.win",
+			ProgramName:         "reapers-helper",
+			GhostScopes:         "observe",
+			PollInterval:        30 * time.Second,
+			ClientCheckInterval: 10 * time.Second,
+			MinimizeToTray:      minimizeToTray,
+		}
+		oauthMgr := oauth.NewManager(oauth.Options{Origin: cfg.Origin, Store: store})
+		apiClient := arsenal.NewClient(cfg.Origin, oauthMgr, nil)
+		ghostClient := ghost.NewClient(ghost.ResolvedCLI{Path: "/mock/gp", Exists: false}, "reapers-helper", "observe", stubRunner{})
+
+		app := newAppWithDeps(cfg, oauthMgr, apiClient, ghostClient, stubProc(false), nil)
+		app.emitFn = func(string, any) {}
+		app.startTrayFn = startTray
+		app.hideWindowFn = func() { hideCalls++ }
+		app.showWindowFn = func() { showCalls++ }
+		app.quitFn = func() { quitCalls++ }
+		return app, &hideCalls, &showCalls, &quitCalls
+	}
+
+	// 1. MinimizeToTray=true + active tray hides on close, shows on ShowWindow, exits on Quit, and stops tray on shutdown.
+	trayStopped := false
+	app, hideCalls, showCalls, quitCalls := newTestApp(true, func(tray.Options) (*tray.Handle, error) {
+		return tray.NewHandle(func() { trayStopped = true }), nil
+	})
+	app.startup(context.Background())
+
+	if !app.GetState().MinimizeToTray {
+		t.Fatalf("expected GetState().MinimizeToTray == true")
+	}
+	if !app.beforeClose(context.Background()) {
+		t.Fatalf("expected beforeClose to intercept close and return true")
+	}
+	if *hideCalls != 1 {
+		t.Fatalf("hideCalls = %d, want 1", *hideCalls)
+	}
+
+	app.ShowWindow()
+	if *showCalls != 1 {
+		t.Fatalf("showCalls = %d, want 1", *showCalls)
+	}
+
+	app.Quit()
+	if *quitCalls != 1 {
+		t.Fatalf("quitCalls = %d, want 1", *quitCalls)
+	}
+	if app.beforeClose(context.Background()) {
+		t.Fatalf("expected beforeClose to allow close (return false) after Quit")
+	}
+	if *hideCalls != 1 {
+		t.Fatalf("hideCalls = %d after Quit, want 1", *hideCalls)
+	}
+
+	app.shutdown(context.Background())
+	if !trayStopped {
+		t.Fatalf("expected tray handle Stop() to be called on shutdown")
+	}
+
+	// 2. MinimizeToTray=false allows close even when tray is active.
+	appNoMin, hideCalls2, _, _ := newTestApp(false, func(tray.Options) (*tray.Handle, error) {
+		return tray.NewHandle(func() {}), nil
+	})
+	appNoMin.startup(context.Background())
+	if appNoMin.GetState().MinimizeToTray {
+		t.Fatalf("expected GetState().MinimizeToTray == false")
+	}
+	if appNoMin.beforeClose(context.Background()) {
+		t.Fatalf("expected beforeClose == false when MinimizeToTray is false")
+	}
+	if *hideCalls2 != 0 {
+		t.Fatalf("hideCalls = %d, want 0", *hideCalls2)
+	}
+	appNoMin.shutdown(context.Background())
+
+	// 3. MinimizeToTray=true + tray unavailable allows close so app doesn't become headless/unclosable.
+	appNoTray, hideCalls3, _, _ := newTestApp(true, func(tray.Options) (*tray.Handle, error) {
+		return nil, tray.ErrUnavailable
+	})
+	appNoTray.startup(context.Background())
+	if appNoTray.GetState().MinimizeToTray {
+		t.Fatalf("expected GetState().MinimizeToTray == false when tray is unavailable")
+	}
+	if appNoTray.beforeClose(context.Background()) {
+		t.Fatalf("expected beforeClose == false when tray is unavailable")
+	}
+	if *hideCalls3 != 0 {
+		t.Fatalf("hideCalls = %d, want 0", *hideCalls3)
+	}
+	appNoTray.shutdown(context.Background())
 }
