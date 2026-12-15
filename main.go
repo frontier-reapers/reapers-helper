@@ -7,14 +7,28 @@ import (
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/linux"
+	"github.com/wailsapp/wails/v2/pkg/options/mac"
 
+	"github.com/Scetrov/reapers-helper/internal/applog"
 	"github.com/Scetrov/reapers-helper/internal/config"
 )
 
 //go:embed all:frontend/dist
 var assets embed.FS
 
+//go:embed build/appicon.png
+var appIcon []byte
+
 func main() {
+	closeLog, logPath, logErr := applog.SetupDefault()
+	if closeLog != nil {
+		defer closeLog()
+	}
+	if logErr != nil {
+		log.Printf("WARN failed to open log file %q: %v", logPath, logErr)
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("configuration error: %v", err)
@@ -41,6 +55,15 @@ func main() {
 		OnShutdown: app.shutdown,
 		Bind: []any{
 			app,
+		},
+		Linux: &linux.Options{
+			Icon: appIcon,
+		},
+		Mac: &mac.Options{
+			About: &mac.AboutInfo{
+				Title: "Reapers Helper",
+				Icon:  appIcon,
+			},
 		},
 	})
 	if err != nil {

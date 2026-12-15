@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 	"sync"
@@ -260,6 +261,7 @@ func (s *Syncer) step(ctx context.Context, force bool) {
 	clients, err := s.ghost.ListClients(ctx)
 	s.mu.Lock()
 	if err != nil {
+		log.Printf("ERROR ghost.ListClients: %v", err)
 		s.status.LastError = err.Error()
 		s.status.GameClients = nil
 		s.status.SelectedPaired = false
@@ -303,6 +305,7 @@ func (s *Syncer) step(ctx context.Context, force bool) {
 	s.mu.Lock()
 	s.status.Syncing = false
 	if syncErr != nil {
+		log.Printf("ERROR sync (%s): %v", charName, syncErr)
 		s.status.LastError = syncErr.Error()
 	} else {
 		s.status.LastError = ""
@@ -441,7 +444,13 @@ func (s *Syncer) syncMapData(ctx context.Context, charName string) (string, erro
 	newSurveys := 0
 	if canWriteMap && known.Here.ID != "" {
 		if recID := s.lookupSystemRecordID(known.Here.ID); recID != "" {
-			if ok, err := s.syncSystemSurvey(ctx, fence, charName, known.Here, recID); err == nil && ok {
+			ok, err := s.syncSystemSurvey(ctx, fence, charName, known.Here, recID)
+			if err != nil {
+				log.Printf("ERROR survey (%s / %s): %v", known.Here.Name, recID, err)
+				if arsenal.IsWorldChanged(err) {
+					return "", err
+				}
+			} else if ok {
 				newSurveys++
 			}
 		}
@@ -504,8 +513,14 @@ func (s *Syncer) syncSystemSurvey(
 	entry ghost.KnownSystem,
 	recordID string,
 ) (bool, error) {
-	smap, _ := s.ghost.GetSystemMap(ctx, charName, entry.ID)
-	info, _ := s.ghost.GetMapInfo(ctx, charName, entry.ID)
+	smap, err := s.ghost.GetSystemMap(ctx, charName, entry.ID)
+	if err != nil {
+		log.Printf("WARN ghost.GetSystemMap (%s): %v", entry.ID, err)
+	}
+	info, err := s.ghost.GetMapInfo(ctx, charName, entry.ID)
+	if err != nil {
+		log.Printf("WARN ghost.GetMapInfo (%s): %v", entry.ID, err)
+	}
 
 	req := arsenal.SystemSurveyRequest{}
 	hasField := false

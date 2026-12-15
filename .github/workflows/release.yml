@@ -41,11 +41,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
 
+      - name: Install Wails CLI (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.2
+
       - name: Build release binary
         shell: bash
         run: |
           mkdir -p dist
-          go build -tags "${{ matrix.tags }}" -ldflags "${{ matrix.ldflags }}" -o "dist/${{ matrix.artifact }}" .
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            "$(go env GOPATH)/bin/wails" build -s -skipbindings -nosyncgomod -m -o "${{ matrix.artifact }}"
+            mv "build/bin/${{ matrix.artifact }}" "dist/${{ matrix.artifact }}"
+          else
+            go build -tags "${{ matrix.tags }}" -ldflags "${{ matrix.ldflags }}" -o "dist/${{ matrix.artifact }}" .
+          fi
           sha256sum "dist/${{ matrix.artifact }}" > "dist/${{ matrix.artifact }}.sha256"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -59,14 +60,15 @@ type App struct {
 	ghost    *ghost.Client
 	sync     *syncer.Syncer
 
-	mu        sync.Mutex
-	ctx       context.Context
-	loopStop  context.CancelFunc
-	connected bool
-	authBusy  bool
-	authError string
-	account   *arsenal.AccountCharacter
-	emitFn    func(event string, data any)
+	mu          sync.Mutex
+	ctx         context.Context
+	loopStop    context.CancelFunc
+	iconCleanup func()
+	connected   bool
+	authBusy    bool
+	authError   string
+	account     *arsenal.AccountCharacter
+	emitFn      func(event string, data any)
 }
 
 // NewApp wires up production dependencies for the desktop GUI.
@@ -111,8 +113,11 @@ func newAppWithDeps(
 
 // startup is called by Wails when the application starts.
 func (a *App) startup(ctx context.Context) {
+	iconCleanup := applyWindowIcon()
+
 	a.mu.Lock()
 	a.ctx = ctx
+	a.iconCleanup = iconCleanup
 	if a.emitFn == nil {
 		a.emitFn = func(event string, data any) {
 			runtime.EventsEmit(ctx, event, data)
@@ -131,9 +136,14 @@ func (a *App) shutdown(_ context.Context) {
 	a.mu.Lock()
 	cancel := a.loopStop
 	a.loopStop = nil
+	iconCleanup := a.iconCleanup
+	a.iconCleanup = nil
 	a.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if iconCleanup != nil {
+		iconCleanup()
 	}
 }
 
@@ -144,10 +154,12 @@ func (a *App) restoreSession(ctx context.Context) {
 	}
 	acct, err := a.api.GetAccountCharacter(ctx)
 	if err != nil {
+		log.Printf("ERROR login GetAccountCharacter: %v", err)
 		a.mu.Lock()
 		a.connected = false
 		a.account = nil
 		if !errors.Is(err, oauth.ErrNotAuthenticated) {
+			log.Printf("ERROR restoreSession: %v", err)
 			a.authError = "Session expired or unreachable — please log in again."
 		}
 		a.mu.Unlock()
@@ -221,6 +233,7 @@ func (a *App) Login() (AppState, error) {
 
 	_, err := a.oauthMgr.Login(ctx)
 	if err != nil {
+		log.Printf("ERROR login: %v", err)
 		a.mu.Lock()
 		a.authBusy = false
 		a.authError = err.Error()
@@ -231,6 +244,7 @@ func (a *App) Login() (AppState, error) {
 
 	acct, err := a.api.GetAccountCharacter(ctx)
 	if err != nil {
+		log.Printf("ERROR login GetAccountCharacter: %v", err)
 		a.mu.Lock()
 		a.authBusy = false
 		a.connected = false
@@ -265,6 +279,7 @@ func (a *App) Logout() (AppState, error) {
 	a.account = nil
 	a.authBusy = false
 	if err != nil {
+		log.Printf("WARN logout revoke: %v", err)
 		a.authError = "Logged out locally (server revoke warning: " + err.Error() + ")"
 	} else {
 		a.authError = ""
@@ -289,6 +304,7 @@ func (a *App) PairGhostProtocol(character string) (AppState, error) {
 	defer cancel()
 
 	if err := a.ghost.Pair(ctx, charName); err != nil {
+		log.Printf("ERROR pair ghostprotocol (%s): %v", charName, err)
 		return a.GetState(), err
 	}
 	a.sync.SyncOnce(ctx)
@@ -332,6 +348,7 @@ func (a *App) InspectCurrentFit(input FitSubmitInput) (fitting.Inspection, error
 
 	snap, err := a.ghost.GetShipSnapshot(ctx, st.SelectedCharacter)
 	if err != nil {
+		log.Printf("ERROR inspect fit: %v", err)
 		return fitting.Inspection{}, err
 	}
 	return fitting.BuildFromSnapshot(snap, input.Name, input.Notes, input.AssemblyOverride), nil
@@ -351,7 +368,12 @@ func (a *App) SubmitCurrentFit(input FitSubmitInput) (*arsenal.SavedFittingSumma
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	return a.api.CreateFitting(ctx, *insp.Payload)
+	saved, err := a.api.CreateFitting(ctx, *insp.Payload)
+	if err != nil {
+		log.Printf("ERROR submit fit: %v", err)
+		return nil, err
+	}
+	return saved, nil
 }
 
 // SubmitSitrep submits a new intel SITREP via POST /api/intel/sitreps (submission only; no viewing UI).
@@ -382,9 +404,11 @@ func (a *App) SubmitSitrep(input SitrepFormInput) (*arsenal.SitrepReceipt, error
 
 	worlds, err := a.api.GetWorlds(ctx)
 	if err != nil {
+		log.Printf("ERROR submit sitrep GetWorlds: %v", err)
 		return nil, fmt.Errorf("resolve active world: %w", err)
 	}
 	if worlds.ActiveWorldID == "" {
+		log.Printf("ERROR submit sitrep: reapers-arsenal has no active world")
 		return nil, errors.New("reapers-arsenal has no active world")
 	}
 
@@ -407,7 +431,12 @@ func (a *App) SubmitSitrep(input SitrepFormInput) (*arsenal.SitrepReceipt, error
 
 	fence := arsenal.WorldFence{WorldID: worlds.ActiveWorldID, Version: worlds.Version}
 	idem := randomIdemKey("sitrep")
-	return a.api.SubmitSitrep(ctx, fence, req, idem)
+	receipt, err := a.api.SubmitSitrep(ctx, fence, req, idem)
+	if err != nil {
+		log.Printf("ERROR submit sitrep: %v", err)
+		return nil, err
+	}
+	return receipt, nil
 }
 
 func randomIdemKey(prefix string) string {

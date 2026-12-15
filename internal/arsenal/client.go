@@ -62,12 +62,48 @@ type AccountCharacter struct {
 }
 
 // WorldRecord describes an EVE Frontier world/cycle in Reapers Arsenal.
+// FlexBool unmarshals JSON booleans as well as numeric 0/1 values (e.g. SQLite booleans).
+type FlexBool bool
+
+// UnmarshalJSON decodes either a JSON boolean or a JSON number into FlexBool.
+func (b *FlexBool) UnmarshalJSON(data []byte) error {
+	var rawBool bool
+	if err := json.Unmarshal(data, &rawBool); err == nil {
+		*b = FlexBool(rawBool)
+		return nil
+	}
+	var rawNum float64
+	if err := json.Unmarshal(data, &rawNum); err == nil {
+		*b = FlexBool(rawNum != 0)
+		return nil
+	}
+	return fmt.Errorf("cannot unmarshal %s into FlexBool", string(data))
+}
+
+// FlexString unmarshals JSON strings as well as JSON numbers into a string.
+type FlexString string
+
+// UnmarshalJSON decodes either a JSON string or a JSON number into FlexString.
+func (s *FlexString) UnmarshalJSON(data []byte) error {
+	var rawStr string
+	if err := json.Unmarshal(data, &rawStr); err == nil {
+		*s = FlexString(rawStr)
+		return nil
+	}
+	var rawNum json.Number
+	if err := json.Unmarshal(data, &rawNum); err == nil {
+		*s = FlexString(rawNum.String())
+		return nil
+	}
+	return fmt.Errorf("cannot unmarshal %s into FlexString", string(data))
+}
+
 type WorldRecord struct {
-	ID     string `json:"id"`
-	Server string `json:"server"`
-	Era    string `json:"era"`
-	Cycle  string `json:"cycle"`
-	Active bool   `json:"active"`
+	ID     string     `json:"id"`
+	Server string     `json:"server"`
+	Era    FlexString `json:"era"`
+	Cycle  FlexString `json:"cycle"`
+	Active FlexBool   `json:"active"`
 }
 
 // WorldCatalog is returned by GET /api/worlds.

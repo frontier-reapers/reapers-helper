@@ -86,3 +86,19 @@ func TestClientEndpointsAndHeaders(t *testing.T) {
 		t.Fatalf("SubmitKillmail = (%+v, %v)", km, err)
 	}
 }
+
+func TestGetWorldsNumericFields(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[{"id":"stillness:c8","server":"stillness","era":2,"cycle":8,"active":1},{"id":"stillness:c7","server":"stillness","era":"1","cycle":"7","active":0}],"version":8,"activeWorldId":"stillness:c8"}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, staticToken("tok-123"), srv.Client())
+	worlds, err := c.GetWorlds(context.Background())
+	if err != nil {
+		t.Fatalf("GetWorlds: %v", err)
+	}
+	if len(worlds.Items) != 2 || !worlds.Items[0].Active || worlds.Items[1].Active || worlds.Items[0].Era != "2" || worlds.Items[0].Cycle != "8" {
+		t.Fatalf("unexpected items: %+v", worlds.Items)
+	}
+}

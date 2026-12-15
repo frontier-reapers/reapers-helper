@@ -1,7 +1,11 @@
-# Build artifacts
+# Build artifacts (keep build/ packaging assets like appicon.png & windows/* tracked)
 /build/bin/
 /dist/
+/frontend/wailsjs/
+/reapers-helper
+*.syso
 *.exe
+*.exe~
 *.dll
 *.so
 *.dylib
