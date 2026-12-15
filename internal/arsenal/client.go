@@ -28,8 +28,18 @@ type APIError struct {
 }
 
 func (e *APIError) Error() string {
+	detail := strings.TrimSpace(e.Raw)
+	if len(detail) > 300 {
+		detail = detail[:300] + "…"
+	}
 	if e.Code != "" {
+		if detail != "" {
+			return fmt.Sprintf("reapers-arsenal API %d (%s): %s", e.StatusCode, e.Code, detail)
+		}
 		return fmt.Sprintf("reapers-arsenal API %d (%s)", e.StatusCode, e.Code)
+	}
+	if detail != "" {
+		return fmt.Sprintf("reapers-arsenal API %d: %s", e.StatusCode, detail)
 	}
 	return fmt.Sprintf("reapers-arsenal API %d", e.StatusCode)
 }

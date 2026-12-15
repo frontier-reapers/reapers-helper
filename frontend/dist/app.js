@@ -192,14 +192,19 @@
     }
 
     const sel = el("game-char-select");
+    const ghostHelpEl = el("ghost-enable-help");
     const clients = sync.gameClients || [];
     sel.innerHTML = "";
     if (clients.length === 0) {
       const opt = document.createElement("option");
       opt.value = "";
-      opt.textContent = sync.clientRunning ? "No logged-in character" : "Client not open";
+      opt.textContent = sync.clientRunning
+        ? "In-game go to Settings → Ghost Protocol and check 'Allow external programs'"
+        : "Client not open";
       sel.appendChild(opt);
+      sel.title = opt.textContent;
       sel.disabled = true;
+      if (ghostHelpEl) ghostHelpEl.hidden = !(sync.clientRunning && sync.cliExists);
     } else {
       clients.forEach((c) => {
         const opt = document.createElement("option");
@@ -208,14 +213,16 @@
         if (c.characterName === sync.selectedCharacter) opt.selected = true;
         sel.appendChild(opt);
       });
+      sel.title = "";
       sel.disabled = false;
+      if (ghostHelpEl) ghostHelpEl.hidden = true;
     }
 
     const btnPair = el("btn-pair");
     btnPair.hidden = !(sync.clientRunning && sync.selectedCharacter && !sync.selectedPaired);
 
     el("sync-message").textContent = sync.syncing
-      ? "Syncing with Reapers Arsenal…"
+      ? (sync.lastSyncMessage || "Syncing with Reapers Arsenal…")
       : (sync.lastSyncMessage || "Idle");
     setAlert(el("sync-error"), sync.lastError || "", "error");
     setAlert(el("killmail-note"), sync.killmailNote || "", "info");

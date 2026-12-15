@@ -49,29 +49,29 @@ type ScopeChecker interface {
 
 // Status is the observable snapshot rendered in the Reapers Helper GUI.
 type Status struct {
-	ClientRunning       bool               `json:"clientRunning"`
-	CLIPath             string             `json:"cliPath"`
-	CLIExists           bool               `json:"cliExists"`
-	Server              string             `json:"server"`
-	GameClients         []ghost.GameClient `json:"gameClients"`
-	SelectedCharacter   string             `json:"selectedCharacter"`
-	SelectedPaired      bool               `json:"selectedPaired"`
-	CurrentSystemID     string             `json:"currentSystemId"`
-	CurrentSystemName   string             `json:"currentSystemName"`
-	CurrentSystemRecID  string             `json:"currentSystemRecordId"`
-	ActiveWorldID       string             `json:"activeWorldId"`
-	ActiveWorldName     string             `json:"activeWorldName"`
-	ActiveWorldVersion  int64              `json:"activeWorldVersion"`
-	Paused              bool               `json:"paused"`
-	Syncing             bool               `json:"syncing"`
-	LastSyncAt          string             `json:"lastSyncAt,omitempty"`
-	LastSyncMessage     string             `json:"lastSyncMessage,omitempty"`
-	LastError           string             `json:"lastError,omitempty"`
-	SystemsSynced       int                `json:"systemsSynced"`
-	SurveysSynced       int                `json:"surveysSynced"`
-	ConnectionsSynced   int                `json:"connectionsSynced"`
-	KillmailsSynced     int                `json:"killmailsSynced"`
-	KillmailNote        string             `json:"killmailNote,omitempty"`
+	ClientRunning      bool               `json:"clientRunning"`
+	CLIPath            string             `json:"cliPath"`
+	CLIExists          bool               `json:"cliExists"`
+	Server             string             `json:"server"`
+	GameClients        []ghost.GameClient `json:"gameClients"`
+	SelectedCharacter  string             `json:"selectedCharacter"`
+	SelectedPaired     bool               `json:"selectedPaired"`
+	CurrentSystemID    string             `json:"currentSystemId"`
+	CurrentSystemName  string             `json:"currentSystemName"`
+	CurrentSystemRecID string             `json:"currentSystemRecordId"`
+	ActiveWorldID      string             `json:"activeWorldId"`
+	ActiveWorldName    string             `json:"activeWorldName"`
+	ActiveWorldVersion int64              `json:"activeWorldVersion"`
+	Paused             bool               `json:"paused"`
+	Syncing            bool               `json:"syncing"`
+	LastSyncAt         string             `json:"lastSyncAt,omitempty"`
+	LastSyncMessage    string             `json:"lastSyncMessage,omitempty"`
+	LastError          string             `json:"lastError,omitempty"`
+	SystemsSynced      int                `json:"systemsSynced"`
+	SurveysSynced      int                `json:"surveysSynced"`
+	ConnectionsSynced  int                `json:"connectionsSynced"`
+	KillmailsSynced    int                `json:"killmailsSynced"`
+	KillmailNote       string             `json:"killmailNote,omitempty"`
 }
 
 // Options configures a Syncer.
@@ -98,6 +98,7 @@ type Syncer struct {
 	now           func() time.Time
 
 	mu                sync.Mutex
+	stepMu            sync.Mutex
 	status            Status
 	authenticated     bool
 	preferredChar     string
@@ -106,6 +107,7 @@ type Syncer struct {
 	knownSystemsByNm  map[string]string // system name -> Reapers Arsenal system record id
 	knownConns        map[string]bool
 	surveyedHashes    map[string]string
+	surveyedNeighbors map[string]bool // recordID -> whether last neighbor survey had visited=true
 	submittedKills    map[string]bool
 	cachedWorldID     string
 	triggerCh         chan struct{}
@@ -144,6 +146,7 @@ func New(opts Options) *Syncer {
 		knownSystemsByNm:  make(map[string]string),
 		knownConns:        make(map[string]bool),
 		surveyedHashes:    make(map[string]string),
+		surveyedNeighbors: make(map[string]bool),
 		submittedKills:    make(map[string]bool),
 		triggerCh:         make(chan struct{}, 1),
 	}
@@ -244,6 +247,11 @@ func (s *Syncer) SyncOnce(ctx context.Context) Status {
 }
 
 func (s *Syncer) step(ctx context.Context, force bool) {
+	if !s.stepMu.TryLock() {
+		return
+	}
+	defer s.stepMu.Unlock()
+
 	running := s.proc.IsClientRunning()
 
 	s.mu.Lock()
@@ -283,7 +291,7 @@ func (s *Syncer) step(ctx context.Context, force bool) {
 		if !s.authenticated {
 			s.status.LastSyncMessage = "Waiting for Reapers Arsenal login"
 		} else if s.status.SelectedCharacter == "" {
-			s.status.LastSyncMessage = "Waiting for character login in EVE Frontier"
+			s.status.LastSyncMessage = "In-game go to Settings → Ghost Protocol and check 'Allow external programs'"
 		} else if !s.status.SelectedPaired {
 			s.status.LastSyncMessage = "Client open — pair GhostProtocol (observe scope)"
 		} else if s.status.Paused {
@@ -297,6 +305,7 @@ func (s *Syncer) step(ctx context.Context, force bool) {
 	charName := s.status.SelectedCharacter
 	s.status.Syncing = true
 	s.status.LastError = ""
+	s.status.LastSyncMessage = "Syncing with Reapers Arsenal…"
 	s.lastSyncAttempt = s.now()
 	st := s.copyStatusLocked()
 	s.mu.Unlock()
@@ -430,6 +439,11 @@ func (s *Syncer) syncMapData(ctx context.Context, charName string) (string, erro
 			return "", err
 		}
 		newSystems = len(missingSystems)
+		s.mu.Lock()
+		s.status.SystemsSynced += newSystems
+		st := s.copyStatusLocked()
+		s.mu.Unlock()
+		s.emit(st)
 		// Reload graph cache so we have record IDs for newly created systems.
 		if err := s.reloadWorldCache(ctx, worlds.ActiveWorldID); err != nil {
 			return "", err
@@ -443,27 +457,14 @@ func (s *Syncer) syncMapData(ctx context.Context, charName string) (string, erro
 	s.status.CurrentSystemRecID = s.knownSystemsBySid[known.Here.ID]
 	s.mu.Unlock()
 
-	// 2. Submit survey metadata for current system (and newly observed systems if write allowed).
-	newSurveys := 0
-	if canWriteMap && known.Here.ID != "" {
-		if recID := s.lookupSystemRecordID(known.Here.ID); recID != "" {
-			ok, err := s.syncSystemSurvey(ctx, fence, charName, known.Here, recID)
-			if err != nil {
-				log.Printf("ERROR survey (%s / %s): %v", known.Here.Name, recID, err)
-				if arsenal.IsWorldChanged(err) {
-					return "", err
-				}
-			} else if ok {
-				newSurveys++
-			}
-		}
-	}
-
-	// 3. Extract and submit 1-hop / via stargate connections.
+	// 2. Extract and submit 1-hop / via stargate connections immediately (fast; no extra GhostProtocol calls).
 	newConns := 0
 	if canWriteMap && known.Here.Name != "" {
 		pairs := extractGatePairs(known)
 		for _, pair := range pairs {
+			if ctx.Err() != nil {
+				break
+			}
 			srcID := s.lookupSystemByName(pair[0])
 			dstID := s.lookupSystemByName(pair[1])
 			if srcID == "" || dstID == "" || srcID == dstID {
@@ -480,11 +481,12 @@ func (s *Syncer) syncMapData(ctx context.Context, charName string) (string, erro
 			err := s.arsenal.CreateConnection(ctx, fence, arsenal.ConnectionCreateRequest{
 				SourceID:  srcID,
 				TargetID:  dstID,
-				Type:      "stargate",
+				Type:      "npc_gate",
 				Direction: "bidirectional",
 				Status:    "unverified",
 			}, idem)
 			if err != nil {
+				log.Printf("WARN create connection (%s <-> %s): %v", pair[0], pair[1], err)
 				if arsenal.IsWorldChanged(err) {
 					return "", err
 				}
@@ -492,16 +494,78 @@ func (s *Syncer) syncMapData(ctx context.Context, charName string) (string, erro
 			}
 			s.mu.Lock()
 			s.knownConns[edgeKey] = true
+			s.status.ConnectionsSynced++
+			st := s.copyStatusLocked()
 			s.mu.Unlock()
+			s.emit(st)
 			newConns++
 		}
 	}
 
-	s.mu.Lock()
-	s.status.SystemsSynced += newSystems
-	s.status.SurveysSynced += newSurveys
-	s.status.ConnectionsSynced += newConns
-	s.mu.Unlock()
+	// 3. Submit survey metadata for current system and surrounding known systems.
+	newSurveys := 0
+	if canWriteMap {
+		type surveyTarget struct {
+			entry  ghost.KnownSystem
+			recID  string
+			isHere bool
+		}
+		var targets []surveyTarget
+		for _, entry := range allEntries {
+			if entry.ID == "" {
+				continue
+			}
+			recID := s.lookupSystemRecordID(entry.ID)
+			if recID == "" {
+				continue
+			}
+			isHere := entry.ID == known.Here.ID
+			if !isHere {
+				s.mu.Lock()
+				prevVisited, alreadySurveyed := s.surveyedNeighbors[recID]
+				s.mu.Unlock()
+				if alreadySurveyed && (!entry.Visited || prevVisited) {
+					continue
+				}
+			}
+			targets = append(targets, surveyTarget{entry: entry, recID: recID, isHere: isHere})
+		}
+
+		for i, target := range targets {
+			if ctx.Err() != nil {
+				break
+			}
+			if len(targets) > 1 {
+				s.mu.Lock()
+				s.status.LastSyncMessage = fmt.Sprintf("Surveying %s (%d/%d)…", target.entry.Name, i+1, len(targets))
+				st := s.copyStatusLocked()
+				s.mu.Unlock()
+				s.emit(st)
+			}
+			fetchMapInfo := target.isHere || target.entry.Visited
+			ok, err := s.syncSystemSurvey(ctx, fence, charName, target.entry, target.recID, fetchMapInfo)
+			if err != nil {
+				log.Printf("ERROR survey (%s / %s): %v", target.entry.Name, target.recID, err)
+				if arsenal.IsWorldChanged(err) {
+					return "", err
+				}
+				continue
+			}
+			if !target.isHere {
+				s.mu.Lock()
+				s.surveyedNeighbors[target.recID] = target.entry.Visited
+				s.mu.Unlock()
+			}
+			if ok {
+				newSurveys++
+				s.mu.Lock()
+				s.status.SurveysSynced++
+				st := s.copyStatusLocked()
+				s.mu.Unlock()
+				s.emit(st)
+			}
+		}
+	}
 
 	if newSystems == 0 && newSurveys == 0 && newConns == 0 {
 		return fmt.Sprintf("Map up to date (%s)", known.Here.Name), nil
@@ -515,14 +579,18 @@ func (s *Syncer) syncSystemSurvey(
 	charName string,
 	entry ghost.KnownSystem,
 	recordID string,
+	fetchMapInfo bool,
 ) (bool, error) {
 	smap, err := s.ghost.GetSystemMap(ctx, charName, entry.ID)
 	if err != nil {
 		log.Printf("WARN ghost.GetSystemMap (%s): %v", entry.ID, err)
 	}
-	info, err := s.ghost.GetMapInfo(ctx, charName, entry.ID)
-	if err != nil {
-		log.Printf("WARN ghost.GetMapInfo (%s): %v", entry.ID, err)
+	var info *ghost.SystemMapInfo
+	if fetchMapInfo {
+		info, err = s.ghost.GetMapInfo(ctx, charName, entry.ID)
+		if err != nil {
+			log.Printf("WARN ghost.GetMapInfo (%s): %v", entry.ID, err)
+		}
 	}
 
 	req := arsenal.SystemSurveyRequest{}

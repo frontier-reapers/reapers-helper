@@ -133,3 +133,104 @@ func TestListClientsProbesPairingWhenListOmitsPrograms(t *testing.T) {
 		t.Fatalf("expected AltChar to be unpaired, got %+v", clients[1])
 	}
 }
+
+type fakeEnvRunner struct {
+	fn func(name string, args []string, env []string, stdin []byte) ([]byte, []byte, error)
+}
+
+func (f fakeEnvRunner) Run(_ context.Context, name string, args []string, stdin []byte) ([]byte, []byte, error) {
+	return f.fn(name, args, nil, stdin)
+}
+
+func (f fakeEnvRunner) RunWithEnv(_ context.Context, name string, args []string, env []string, stdin []byte) ([]byte, []byte, error) {
+	return f.fn(name, args, env, stdin)
+}
+
+func TestResolveCLIWithLinuxLutrisDefaultsAndExplicitPrefix(t *testing.T) {
+	lutris := ResolveCLIWith("linux", "", "stillness", "/home/me", "", func(p string) bool {
+		return p == "/home/me/Games/eve-frontier/drive_c/CCP/EVE Frontier/stillness/bin64/ghostprotocol.exe"
+	}, nil)
+	if !lutris.Exists || !lutris.UseWine || lutris.WinePrefix != "/home/me/Games/eve-frontier" {
+		t.Fatalf("unexpected linux lutris resolution: %+v", lutris)
+	}
+
+	explicit := ResolveCLIWith("linux", "/custom/prefix/drive_c/CCP/EVE Frontier/liminality/bin64/ghostprotocol.exe", "stillness", "/home/me", "", func(p string) bool {
+		return true
+	}, nil)
+	if !explicit.Exists || !explicit.UseWine || explicit.Server != "liminality" || explicit.WinePrefix != "/custom/prefix" {
+		t.Fatalf("unexpected explicit linux wine resolution: %+v", explicit)
+	}
+
+	wsl := ResolveCLIWith("linux", "", "stillness", "/home/me", "", func(p string) bool {
+		return p == "/mnt/c/CCP/EVE Frontier/stillness/bin64/ghostprotocol.exe"
+	}, nil)
+	if !wsl.Exists || wsl.UseWine || wsl.WinePrefix != "" {
+		t.Fatalf("unexpected wsl resolution: %+v", wsl)
+	}
+}
+
+func TestExecCLIUsesProbedProtonWineAndEnv(t *testing.T) {
+	var gotBin string
+	var gotArgs []string
+	var gotEnv []string
+	runner := fakeEnvRunner{fn: func(name string, args []string, env []string, stdin []byte) ([]byte, []byte, error) {
+		gotBin = name
+		gotArgs = append([]string(nil), args...)
+		gotEnv = append([]string(nil), env...)
+		return []byte(`[]`), nil, nil
+	}}
+
+	cli := ResolvedCLI{
+		Path:       "/home/me/Games/eve-frontier/drive_c/CCP/EVE Frontier/stillness/bin64/ghostprotocol.exe",
+		Server:     "stillness",
+		Exists:     true,
+		UseWine:    true,
+		WinePrefix: "/home/me/Games/eve-frontier",
+	}
+	c := NewClient(cli, "reapers-helper", "observe", runner)
+	c.wineBinOverride = ""
+	c.wineProbe = func(targetPrefix string) WineRuntime {
+		return WineRuntime{
+			WineBin:    "/home/me/.local/share/Steam/compatibilitytools.d/GE-Proton11-19-x86_64/files/bin/wine",
+			WinePrefix: "/home/me/Games/eve-frontier",
+			ExtraEnv:   []string{"WINEESYNC=1", "WINEFSYNC=1", "WINENTSYNC=1"},
+		}
+	}
+
+	if _, err := c.ListClients(context.Background()); err != nil {
+		t.Fatalf("ListClients: %v", err)
+	}
+	if gotBin != "/home/me/.local/share/Steam/compatibilitytools.d/GE-Proton11-19-x86_64/files/bin/wine" {
+		t.Fatalf("wine bin = %q, want GE-Proton wine", gotBin)
+	}
+	if len(gotArgs) != 2 || gotArgs[0] != cli.Path || gotArgs[1] != "list" {
+		t.Fatalf("args = %v", gotArgs)
+	}
+	envJoined := strings.Join(gotEnv, " ")
+	for _, want := range []string{"WINEDEBUG=-all", "WINEPREFIX=/home/me/Games/eve-frontier", "WINEFSYNC=1", "WINENTSYNC=1"} {
+		if !strings.Contains(envJoined, want) {
+			t.Fatalf("missing %q in env %v", want, gotEnv)
+		}
+	}
+
+	// Explicit REAPERS_HELPER_WINE override takes precedence over probed runtime.
+	c.wineBinOverride = "/opt/custom-wine/bin/wine"
+	if _, err := c.ListClients(context.Background()); err != nil {
+		t.Fatalf("ListClients with override: %v", err)
+	}
+	if gotBin != "/opt/custom-wine/bin/wine" {
+		t.Fatalf("override wine bin = %q, want /opt/custom-wine/bin/wine", gotBin)
+	}
+}
+
+func TestMergeEnvOverridesExistingKeys(t *testing.T) {
+	merged := mergeEnv(
+		[]string{"PATH=/usr/bin", "WINEPREFIX=/old", "WINEDEBUG=err+all"},
+		[]string{"WINEPREFIX=/new", "WINEDEBUG=-all", "WINEFSYNC=1"},
+	)
+	got := strings.Join(merged, "|")
+	want := "PATH=/usr/bin|WINEPREFIX=/new|WINEDEBUG=-all|WINEFSYNC=1"
+	if got != want {
+		t.Fatalf("mergeEnv = %q, want %q", got, want)
+	}
+}

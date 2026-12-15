@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -213,4 +214,68 @@ func TestAppMinimizeToTrayAndQuit(t *testing.T) {
 		t.Fatalf("hideCalls = %d, want 0", *hideCalls3)
 	}
 	appNoTray.shutdown(context.Background())
+}
+
+func TestAppSignalTriggersQuitInsteadOfMinimizeToTray(t *testing.T) {
+	store := keychain.NewMemoryStore()
+	cfg := config.Config{
+		Origin:              "https://arsenal.reapers.win",
+		ProgramName:         "reapers-helper",
+		GhostScopes:         "observe",
+		PollInterval:        30 * time.Second,
+		ClientCheckInterval: 10 * time.Second,
+		MinimizeToTray:      true,
+	}
+	oauthMgr := oauth.NewManager(oauth.Options{Origin: cfg.Origin, Store: store})
+	apiClient := arsenal.NewClient(cfg.Origin, oauthMgr, nil)
+	ghostClient := ghost.NewClient(ghost.ResolvedCLI{Path: "/mock/gp", Exists: false}, "reapers-helper", "observe", stubRunner{})
+
+	quitCh := make(chan struct{}, 1)
+	hideCalls := 0
+	app := newAppWithDeps(cfg, oauthMgr, apiClient, ghostClient, stubProc(false), nil)
+	app.emitFn = func(string, any) {}
+	app.startTrayFn = func(tray.Options) (*tray.Handle, error) {
+		return tray.NewHandle(func() {}), nil
+	}
+	app.hideWindowFn = func() { hideCalls++ }
+	app.quitFn = func() {
+		select {
+		case quitCh <- struct{}{}:
+		default:
+		}
+	}
+	app.exitFn = func(int) {}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	app.startup(ctx)
+	defer app.shutdown(context.Background())
+
+	sigCh := make(chan os.Signal, 2)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		app.watchSignals(ctx, sigCh)
+	}()
+
+	sigCh <- os.Interrupt
+	select {
+	case <-quitCh:
+	case <-time.After(time.Second):
+		t.Fatal("expected SIGINT to trigger app.Quit()")
+	}
+
+	if app.beforeClose(context.Background()) {
+		t.Fatal("expected beforeClose to allow shutdown (return false) after SIGINT")
+	}
+	if hideCalls != 0 {
+		t.Fatalf("hideCalls = %d, want 0", hideCalls)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("watchSignals did not exit on context cancel")
+	}
 }

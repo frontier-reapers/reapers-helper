@@ -22,12 +22,26 @@ type CommandRunner interface {
 	Run(ctx context.Context, name string, args []string, stdin []byte) (stdout, stderr []byte, err error)
 }
 
+// EnvCommandRunner is an optional extension of CommandRunner that accepts
+// extra environment variables (KEY=VALUE) merged onto the child process environment.
+type EnvCommandRunner interface {
+	RunWithEnv(ctx context.Context, name string, args []string, env []string, stdin []byte) (stdout, stderr []byte, err error)
+}
+
 // ExecRunner invokes local binaries via os/exec.
 type ExecRunner struct{}
 
 // Run executes the target binary with optional stdin bytes.
-func (ExecRunner) Run(ctx context.Context, name string, args []string, stdin []byte) ([]byte, []byte, error) {
+func (r ExecRunner) Run(ctx context.Context, name string, args []string, stdin []byte) ([]byte, []byte, error) {
+	return r.RunWithEnv(ctx, name, args, nil, stdin)
+}
+
+// RunWithEnv executes the target binary with optional extra environment variables and stdin bytes.
+func (ExecRunner) RunWithEnv(ctx context.Context, name string, args []string, env []string, stdin []byte) ([]byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	if len(env) > 0 {
+		cmd.Env = mergeEnv(os.Environ(), env)
+	}
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -38,13 +52,50 @@ func (ExecRunner) Run(ctx context.Context, name string, args []string, stdin []b
 	return stdout.Bytes(), stderr.Bytes(), err
 }
 
+func mergeEnv(base, overrides []string) []string {
+	if len(overrides) == 0 {
+		return base
+	}
+	out := make([]string, 0, len(base)+len(overrides))
+	idxByKey := make(map[string]int, len(base)+len(overrides))
+	add := func(entry string) {
+		k, _, ok := strings.Cut(entry, "=")
+		if !ok || k == "" {
+			return
+		}
+		if idx, exists := idxByKey[k]; exists {
+			out[idx] = entry
+			return
+		}
+		idxByKey[k] = len(out)
+		out = append(out, entry)
+	}
+	for _, entry := range base {
+		add(entry)
+	}
+	for _, entry := range overrides {
+		add(entry)
+	}
+	return out
+}
+
+// WineRuntime holds the Wine/Proton binary and environment settings needed to
+// invoke a Windows GhostProtocol CLI inside a Linux Wine/Lutris/Proton prefix.
+type WineRuntime struct {
+	WineBin    string   `json:"wineBin,omitempty"`
+	WinePrefix string   `json:"winePrefix,omitempty"`
+	ExtraEnv   []string `json:"-"`
+}
+
 // ResolvedCLI describes the located GhostProtocol CLI binary and server.
 type ResolvedCLI struct {
-	Path     string `json:"path"`
-	Server   string `json:"server"`
-	Exists   bool   `json:"exists"`
-	Explicit bool   `json:"explicit"`
-	UseWine  bool   `json:"useWine"`
+	Path       string `json:"path"`
+	Server     string `json:"server"`
+	Exists     bool   `json:"exists"`
+	Explicit   bool   `json:"explicit"`
+	UseWine    bool   `json:"useWine"`
+	WinePrefix string `json:"winePrefix,omitempty"`
+	WineBin    string `json:"wineBin,omitempty"`
 }
 
 // GameClient describes an open EVE Frontier client returned by `ghostprotocol list`.
@@ -63,6 +114,7 @@ type KnownSystem struct {
 	DistanceLY    *float64 `json:"distanceLy,omitempty"`
 	StargateJumps *int     `json:"stargateJumps,omitempty"`
 	Via           []string `json:"via,omitempty"`
+	Visited       bool     `json:"visited,omitempty"`
 }
 
 // KnownSystemsResult captures the current system and reachable star-map systems.
@@ -98,10 +150,12 @@ type ShipSnapshot struct {
 
 // Client wraps read-only GhostProtocol CLI invocations.
 type Client struct {
-	cli     ResolvedCLI
-	program string
-	scopes  string
-	runner  CommandRunner
+	cli             ResolvedCLI
+	program         string
+	scopes          string
+	runner          CommandRunner
+	wineProbe       func(targetPrefix string) WineRuntime
+	wineBinOverride string
 }
 
 // NewClient constructs a GhostProtocol CLI client.
@@ -116,23 +170,40 @@ func NewClient(cli ResolvedCLI, program, scopes string, runner CommandRunner) *C
 		runner = ExecRunner{}
 	}
 	return &Client{
-		cli:     cli,
-		program: program,
-		scopes:  scopes,
-		runner:  runner,
+		cli:             cli,
+		program:         program,
+		scopes:          scopes,
+		runner:          runner,
+		wineProbe:       detectRunningWineRuntime,
+		wineBinOverride: strings.TrimSpace(os.Getenv("REAPERS_HELPER_WINE")),
 	}
 }
 
 // CLI returns the resolved binary metadata.
 func (c *Client) CLI() ResolvedCLI { return c.cli }
 
-// ResolveCLI locates ghostprotocol/armyofone/swarm across Windows, macOS, and Linux/Wine.
+// ResolveCLI locates ghostprotocol/armyofone/swarm across Windows, macOS, and Linux (Wine/Lutris/Proton/WSL).
 func ResolveCLI(explicitPath, server string) ResolvedCLI {
 	home, _ := os.UserHomeDir()
-	return ResolveCLIWith(runtime.GOOS, explicitPath, server, home, os.Getenv("WINEPREFIX"), func(p string) bool {
+	exists := func(p string) bool {
 		st, err := os.Stat(p)
 		return err == nil && !st.IsDir()
-	}, exec.LookPath)
+	}
+	extraPrefixes := discoverLinuxWinePrefixes(home)
+	cli := resolveCLIWithPrefixes(runtime.GOOS, explicitPath, server, home, os.Getenv("WINEPREFIX"), extraPrefixes, exists, exec.LookPath)
+	if cli.UseWine {
+		if envWine := strings.TrimSpace(os.Getenv("REAPERS_HELPER_WINE")); envWine != "" {
+			cli.WineBin = envWine
+		} else if rt := detectRunningWineRuntime(cli.WinePrefix); rt.WineBin != "" {
+			cli.WineBin = rt.WineBin
+		} else if proton := strings.TrimSpace(os.Getenv("PROTONPATH")); proton != "" {
+			cand := path.Join(proton, "files", "bin", "wine")
+			if exists(cand) {
+				cli.WineBin = cand
+			}
+		}
+	}
+	return cli
 }
 
 // ResolveCLIWith resolves the CLI using injected platform probes (for deterministic tests).
@@ -141,17 +212,35 @@ func ResolveCLIWith(
 	exists func(string) bool,
 	lookPath func(string) (string, error),
 ) ResolvedCLI {
+	return resolveCLIWithPrefixes(goos, explicitPath, server, home, winePrefix, nil, exists, lookPath)
+}
+
+func resolveCLIWithPrefixes(
+	goos, explicitPath, server, home, winePrefix string,
+	extraPrefixes []string,
+	exists func(string) bool,
+	lookPath func(string) (string, error),
+) ResolvedCLI {
 	srv := strings.ToLower(strings.TrimSpace(server))
 	if srv == "" {
 		srv = "stillness"
 	}
 	if ep := strings.TrimSpace(explicitPath); ep != "" {
+		useWine := needsWine(goos, ep)
+		wp := ""
+		if useWine {
+			wp = inferWinePrefix(ep)
+			if wp == "" {
+				wp = strings.TrimSpace(winePrefix)
+			}
+		}
 		return ResolvedCLI{
-			Path:     ep,
-			Server:   inferServer(ep, srv),
-			Exists:   exists(ep),
-			Explicit: true,
-			UseWine:  needsWine(goos, ep),
+			Path:       ep,
+			Server:     inferServer(ep, srv),
+			Exists:     exists(ep),
+			Explicit:   true,
+			UseWine:    useWine,
+			WinePrefix: wp,
 		}
 	}
 
@@ -163,68 +252,120 @@ func ResolveCLIWith(
 	}
 
 	type candidate struct {
-		path   string
-		server string
+		path       string
+		server     string
+		winePrefix string
 	}
 	var candidates []candidate
 	switch goos {
 	case "windows":
 		for _, s := range servers {
 			for _, bin := range []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"} {
-				candidates = append(candidates, candidate{`C:\CCP\EVE Frontier\` + s + `\bin64\` + bin, s})
+				candidates = append(candidates, candidate{path: `C:\CCP\EVE Frontier\` + s + `\bin64\` + bin, server: s})
 			}
 		}
 	case "darwin":
 		for _, s := range servers {
 			for _, bin := range []string{"ghostprotocol", "armyofone", "swarm"} {
-				candidates = append(candidates, candidate{path.Join(home, "Library", "Application Support", "EVE Frontier", s, "bin64", bin), s})
+				candidates = append(candidates, candidate{path: path.Join(home, "Library", "Application Support", "EVE Frontier", s, "bin64", bin), server: s})
 			}
 		}
 		for _, bin := range []string{"ghostprotocol", "armyofone", "swarm"} {
-			candidates = append(candidates, candidate{"/Applications/EVE Frontier.app/Contents/Resources/bin64/" + bin, srv})
+			candidates = append(candidates, candidate{path: "/Applications/EVE Frontier.app/Contents/Resources/bin64/" + bin, server: srv})
 		}
 	default:
-		if wp := strings.TrimSpace(winePrefix); wp != "" {
+		var prefixes []string
+		seenPrefix := make(map[string]bool)
+		addPrefix := func(p string) {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				return
+			}
+			p = path.Clean(p)
+			if seenPrefix[p] {
+				return
+			}
+			seenPrefix[p] = true
+			prefixes = append(prefixes, p)
+		}
+		addPrefix(winePrefix)
+		for _, p := range extraPrefixes {
+			addPrefix(p)
+		}
+		if home != "" {
+			addPrefix(path.Join(home, "Games", "eve-frontier"))
+			addPrefix(path.Join(home, ".wine"))
+		}
+		for _, wp := range prefixes {
 			for _, s := range servers {
 				for _, bin := range []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"} {
-					candidates = append(candidates, candidate{path.Join(wp, "drive_c", "CCP", "EVE Frontier", s, "bin64", bin), s})
+					candidates = append(candidates, candidate{
+						path:       path.Join(wp, "drive_c", "CCP", "EVE Frontier", s, "bin64", bin),
+						server:     s,
+						winePrefix: wp,
+					})
 				}
 			}
 		}
 		for _, s := range servers {
 			for _, bin := range []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"} {
-				candidates = append(candidates, candidate{"/mnt/c/CCP/EVE Frontier/" + s + "/bin64/" + bin, s})
+				candidates = append(candidates, candidate{path: "/mnt/c/CCP/EVE Frontier/" + s + "/bin64/" + bin, server: s})
 			}
 		}
 	}
 
 	for _, cand := range candidates {
 		if exists(cand.path) {
+			useWine := needsWine(goos, cand.path)
+			wp := cand.winePrefix
+			if useWine && wp == "" {
+				wp = inferWinePrefix(cand.path)
+			}
 			return ResolvedCLI{
-				Path:    cand.path,
-				Server:  cand.server,
-				Exists:  true,
-				UseWine: needsWine(goos, cand.path),
+				Path:       cand.path,
+				Server:     cand.server,
+				Exists:     true,
+				UseWine:    useWine,
+				WinePrefix: wp,
 			}
 		}
 	}
 	if lookPath != nil {
 		for _, bin := range []string{"ghostprotocol", "armyofone", "swarm"} {
 			if p, err := lookPath(bin); err == nil && strings.TrimSpace(p) != "" {
+				useWine := needsWine(goos, p)
+				wp := ""
+				if useWine {
+					wp = inferWinePrefix(p)
+				}
 				return ResolvedCLI{
-					Path:    p,
-					Server:  inferServer(p, srv),
-					Exists:  true,
-					UseWine: needsWine(goos, p),
+					Path:       p,
+					Server:     inferServer(p, srv),
+					Exists:     true,
+					UseWine:    useWine,
+					WinePrefix: wp,
 				}
 			}
 		}
 	}
 	fallback := "ghostprotocol"
+	fallbackPrefix := ""
 	if len(candidates) > 0 {
 		fallback = candidates[0].path
+		fallbackPrefix = candidates[0].winePrefix
 	}
-	return ResolvedCLI{Path: fallback, Server: srv, Exists: false, UseWine: needsWine(goos, fallback)}
+	useWine := needsWine(goos, fallback)
+	return ResolvedCLI{Path: fallback, Server: srv, Exists: false, UseWine: useWine, WinePrefix: fallbackPrefix}
+}
+
+func inferWinePrefix(cliPath string) string {
+	normalized := strings.ReplaceAll(strings.TrimSpace(cliPath), `\`, "/")
+	lower := strings.ToLower(normalized)
+	idx := strings.Index(lower, "/drive_c/")
+	if idx <= 0 {
+		return ""
+	}
+	return path.Clean(normalized[:idx])
 }
 
 func needsWine(goos, path string) bool {
@@ -251,11 +392,40 @@ func (c *Client) execCLI(ctx context.Context, args []string, stdin []byte) ([]by
 	}
 	bin := c.cli.Path
 	runArgs := args
+	var runEnv []string
 	if c.cli.UseWine {
-		bin = "wine"
+		wineBin := c.cli.WineBin
+		prefix := c.cli.WinePrefix
+		runEnv = append(runEnv, "WINEDEBUG=-all")
+		if c.wineProbe != nil {
+			rt := c.wineProbe(prefix)
+			if rt.WineBin != "" {
+				wineBin = rt.WineBin
+			}
+			if rt.WinePrefix != "" && (prefix == "" || samePrefix(prefix, rt.WinePrefix)) {
+				prefix = rt.WinePrefix
+			}
+			runEnv = append(runEnv, rt.ExtraEnv...)
+		}
+		if c.wineBinOverride != "" {
+			wineBin = c.wineBinOverride
+		}
+		if wineBin == "" {
+			wineBin = "wine"
+		}
+		if prefix != "" {
+			runEnv = append(runEnv, "WINEPREFIX="+prefix)
+		}
+		bin = wineBin
 		runArgs = append([]string{c.cli.Path}, args...)
 	}
-	stdout, stderr, err := c.runner.Run(ctx, bin, runArgs, stdin)
+	var stdout, stderr []byte
+	var err error
+	if envRunner, ok := c.runner.(EnvCommandRunner); ok && len(runEnv) > 0 {
+		stdout, stderr, err = envRunner.RunWithEnv(ctx, bin, runArgs, runEnv, stdin)
+	} else {
+		stdout, stderr, err = c.runner.Run(ctx, bin, runArgs, stdin)
+	}
 	if err != nil {
 		msg := strings.TrimSpace(string(stderr))
 		if msg == "" {
@@ -398,7 +568,9 @@ func (c *Client) Call(ctx context.Context, character, command string, arguments 
 	return out, nil
 }
 
-// ListKnownSystems calls `list_known_systems(limit=25)`.
+// ListKnownSystems calls `list_known_systems(limit=25)` and best-effort
+// `list_known_systems(limit=25, reachable_only=true)` to gather both nearby
+// and stargate-reachable surrounding systems.
 func (c *Client) ListKnownSystems(ctx context.Context, character string) (*KnownSystemsResult, error) {
 	raw, err := c.Call(ctx, character, "list_known_systems", map[string]any{"limit": 25})
 	if err != nil {
@@ -406,17 +578,52 @@ func (c *Client) ListKnownSystems(ctx context.Context, character string) (*Known
 	}
 	hereMap, _ := raw["here"].(map[string]any)
 	here := parseKnownSystem(hereMap)
+
 	var systems []KnownSystem
-	if list, ok := raw["systems"].([]any); ok {
+	seen := make(map[string]int)
+	mergeList := func(resp map[string]any) {
+		list, ok := resp["systems"].([]any)
+		if !ok {
+			return
+		}
 		for _, item := range list {
-			if m, ok := item.(map[string]any); ok {
-				sys := parseKnownSystem(m)
-				if sys.ID != "" && sys.Name != "" {
-					systems = append(systems, sys)
-				}
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
 			}
+			sys := parseKnownSystem(m)
+			if sys.ID == "" || sys.Name == "" || sys.ID == here.ID {
+				continue
+			}
+			if idx, exists := seen[sys.ID]; exists {
+				// Prefer the richer entry if one has stargate route / visited metadata.
+				if systems[idx].StargateJumps == nil && sys.StargateJumps != nil {
+					systems[idx].StargateJumps = sys.StargateJumps
+				}
+				if len(systems[idx].Via) == 0 && len(sys.Via) > 0 {
+					systems[idx].Via = sys.Via
+				}
+				if !systems[idx].Visited && sys.Visited {
+					systems[idx].Visited = true
+				}
+				continue
+			}
+			seen[sys.ID] = len(systems)
+			systems = append(systems, sys)
 		}
 	}
+	mergeList(raw)
+
+	// Best-effort second query for stargate-reachable systems that may be beyond the 25 nearest by LY.
+	if total, ok := intPtr(raw["total_matching"]); ok && total != nil && *total > len(systems) {
+		if reachableRaw, rErr := c.Call(ctx, character, "list_known_systems", map[string]any{
+			"limit":          25,
+			"reachable_only": true,
+		}); rErr == nil {
+			mergeList(reachableRaw)
+		}
+	}
+
 	return &KnownSystemsResult{Here: here, Systems: systems}, nil
 }
 
@@ -524,6 +731,9 @@ func parseKnownSystem(m map[string]any) KnownSystem {
 				sys.Via = append(sys.Via, s)
 			}
 		}
+	}
+	if visited, ok := m["visited"].(bool); ok {
+		sys.Visited = visited
 	}
 	return sys
 }

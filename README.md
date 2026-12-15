@@ -67,6 +67,7 @@ Each release also attaches `SHA256SUMS.txt` and per-artifact `.sha256` checksum 
    chmod +x ./reapers-helper-linux-amd64
    ./reapers-helper-linux-amd64
    ```
+4. **Lutris / Wine / GE-Proton**: Reapers Helper automatically discovers EVE Frontier prefixes from running `exefile.exe` processes, Lutris game configs (`~/.local/share/lutris/games/`), `~/Games/eve-frontier`, and `~/.wine`, and invokes `ghostprotocol.exe` using the matching Wine/GE-Proton binary from the running `wineserver` (avoiding Wine protocol version mismatches). Set `WINEPREFIX`, `REAPERS_HELPER_WINE`, or `GHOSTPROTOCOL_CLI` only if you need to override auto-detection.
 
 ### 2. Enable Ghost Protocol in the EVE Frontier Client
 
@@ -100,6 +101,8 @@ Reapers Helper reads ship and star-map telemetry exclusively through the local `
 | --- | --- | --- |
 | `REAPERS_ARSENAL_ORIGIN` | `https://arsenal.reapers.win` | Reapers Arsenal origin (`https://` required; `http://` allowed only for loopback dev hosts). |
 | `GHOSTPROTOCOL_CLI` | Auto-detected | Explicit path to `ghostprotocol.exe` / `ghostprotocol`. |
+| `WINEPREFIX` | Auto-detected (Linux) | Wine/Lutris/Proton prefix containing EVE Frontier (`drive_c/CCP/EVE Frontier/...`). |
+| `REAPERS_HELPER_WINE` | Auto-detected (Linux) | Explicit Wine/Proton `wine` binary to invoke `ghostprotocol.exe` (overrides live `wineserver`/GE-Proton detection). |
 | `EVE_FRONTIER_SERVER` | `stillness` | EVE Frontier server directory (`stillness` or `liminality`). |
 | `REAPERS_HELPER_POLL_SECONDS` | `45` | Background sync cadence in seconds when the game client is open (minimum `15`). |
 | `REAPERS_HELPER_CLIENT_CHECK_SECONDS` | `15` | Cadence in seconds for checking whether `exefile.exe` is running (minimum `5`). |

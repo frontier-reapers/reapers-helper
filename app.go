@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -70,6 +72,7 @@ type App struct {
 	mu           sync.Mutex
 	ctx          context.Context
 	loopStop     context.CancelFunc
+	sigStop      func()
 	iconCleanup  func()
 	trayHandle   *tray.Handle
 	trayActive   bool
@@ -83,6 +86,7 @@ type App struct {
 	hideWindowFn func()
 	showWindowFn func()
 	quitFn       func()
+	exitFn       func(int)
 }
 
 // NewApp wires up production dependencies for the desktop GUI.
@@ -171,7 +175,14 @@ func (a *App) startup(ctx context.Context) {
 	startTray := a.startTrayFn
 	loopCtx, cancel := context.WithCancel(ctx)
 	a.loopStop = cancel
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	a.sigStop = func() {
+		signal.Stop(sigCh)
+	}
 	a.mu.Unlock()
+
+	go a.watchSignals(loopCtx, sigCh)
 
 	if startTray != nil {
 		handle, err := startTray(tray.Options{
@@ -245,17 +256,52 @@ func (a *App) Quit() {
 	}
 }
 
+// watchSignals ensures OS termination signals (Ctrl+C / SIGTERM) set quitting=true
+// so beforeClose does not intercept the quit and minimize to the system tray.
+func (a *App) watchSignals(ctx context.Context, sigCh <-chan os.Signal) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-sigCh:
+		a.Quit()
+	}
+
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-sigCh:
+	case <-timer.C:
+	}
+
+	a.shutdown(context.Background())
+	a.mu.Lock()
+	exitFn := a.exitFn
+	a.mu.Unlock()
+	if exitFn != nil {
+		exitFn(0)
+		return
+	}
+	os.Exit(0)
+}
+
 // shutdown is called by Wails before the application exits.
 func (a *App) shutdown(_ context.Context) {
 	a.mu.Lock()
 	cancel := a.loopStop
 	a.loopStop = nil
+	sigStop := a.sigStop
+	a.sigStop = nil
 	iconCleanup := a.iconCleanup
 	a.iconCleanup = nil
 	trayHandle := a.trayHandle
 	a.trayHandle = nil
 	a.trayActive = false
 	a.mu.Unlock()
+	if sigStop != nil {
+		sigStop()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -456,7 +502,7 @@ func (a *App) SetSyncPaused(paused bool) AppState {
 
 // SyncNow triggers an immediate background check and sync pass.
 func (a *App) SyncNow() AppState {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	a.sync.SyncOnce(ctx)
 	a.emitState()

@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg: #111518;
   --surface: #1b2126;
   --surface-alt: #151a1e;
@@ -290,6 +291,29 @@ input, select, textarea {
   padding: 6px 8px;
   font-family: var(--font-body);
   font-size: 13px;
+}
+
+select {
+  -webkit-appearance: none;
+  appearance: none;
+  background-color: var(--surface-alt);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath fill='%239aa7b4' d='M0 0l5 6 5-6z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  padding-right: 28px;
+  color: var(--ivory);
+}
+
+select option {
+  background-color: var(--surface-alt);
+  color: var(--ivory);
+}
+
+select:disabled {
+  background-color: var(--surface-alt);
+  color: var(--muted);
+  opacity: 0.9;
+  cursor: not-allowed;
 }
 
 input:focus, select:focus, textarea:focus,
