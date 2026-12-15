@@ -1,0 +1,21 @@
+repos:
+  - repo: local
+    hooks:
+      - id: go-test
+        name: go test
+        entry: go test -count=1 ./...
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: go-vet
+        name: go vet
+        entry: go vet ./...
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: govulncheck
+        name: govulncheck (module graph)
+        entry: bash -c 'GOTOOLCHAIN=go1.27.5+auto exec go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -scan=module'
+        language: system
+        pass_filenames: false
+        always_run: true
