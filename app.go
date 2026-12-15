@@ -47,9 +47,8 @@ type SitrepFormInput struct {
 
 // FitSubmitInput is submitted by the Submit Current Fit panel.
 type FitSubmitInput struct {
-	Name             string `json:"name"`
-	Notes            string `json:"notes"`
-	AssemblyOverride string `json:"assemblyOverride"`
+	Name  string `json:"name"`
+	Notes string `json:"notes"`
 }
 
 // App is bound to the Wails v2 frontend.
@@ -333,8 +332,14 @@ func (a *App) SyncNow() AppState {
 	return a.GetState()
 }
 
-// InspectCurrentFit reads the active ship's sections and modules from GhostProtocol
-// and previews whether it maps onto Reapers Arsenal's v2 fitting schema.
+// GetFittingCatalog returns the embedded Stillness static part and module catalog JSON
+// for the on-demand 3D fitting preview modal.
+func (a *App) GetFittingCatalog() string {
+	return string(fitting.RawCatalogJSON())
+}
+
+// InspectCurrentFit reads the active ship's sections, modules, and links from GhostProtocol
+// and previews whether it maps onto Reapers Arsenal's composite v3 fitting schema.
 func (a *App) InspectCurrentFit(input FitSubmitInput) (fitting.Inspection, error) {
 	st := a.sync.Status()
 	if !st.ClientRunning {
@@ -351,7 +356,7 @@ func (a *App) InspectCurrentFit(input FitSubmitInput) (fitting.Inspection, error
 		log.Printf("ERROR inspect fit: %v", err)
 		return fitting.Inspection{}, err
 	}
-	return fitting.BuildFromSnapshot(snap, input.Name, input.Notes, input.AssemblyOverride), nil
+	return fitting.BuildFromSnapshot(snap, input.Name, input.Notes), nil
 }
 
 // SubmitCurrentFit reads the current ship fit from GhostProtocol and submits it to POST /api/fittings.

@@ -1,6 +1,8 @@
 (() => {
   const el = (id) => document.getElementById(id);
   let latestState = null;
+  let cachedCatalog = null;
+  let activePreview = null;
 
   function api() {
     return window.go && window.go.main && window.go.main.App;
@@ -29,6 +31,35 @@
       const now = new Date();
       input.value = now.toISOString().slice(0, 16);
     }
+  }
+
+  function closePreviewModal() {
+    if (activePreview) {
+      try { activePreview.destroy(); } catch {}
+      activePreview = null;
+    }
+    const modal = el("fit-preview-modal");
+    if (modal) modal.hidden = true;
+  }
+
+  async function loadCatalog() {
+    if (cachedCatalog) return cachedCatalog;
+    const raw = await api().GetFittingCatalog();
+    cachedCatalog = JSON.parse(raw);
+    return cachedCatalog;
+  }
+
+  function formatInspectionSummary(insp) {
+    const parts = [
+      `${insp.mappedItems.length} modules`,
+      `${insp.sectionCount} sections`,
+    ];
+    if (insp.portCount) parts.push(`${insp.portCount} port`);
+    if (insp.linkCount) parts.push(`${insp.linkCount} links`);
+    if (insp.skippedModules && insp.skippedModules.length > 0) {
+      parts.push(`${insp.skippedModules.length} skipped`);
+    }
+    return `${insp.assemblyName} (${parts.join(", ")})`;
   }
 
   function render(state) {
@@ -137,9 +168,11 @@
       : "System: none";
 
     const canSubmit = state.connected;
+    const fitReady = sync.clientRunning && sync.selectedPaired;
     el("btn-submit-sitrep").disabled = !canSubmit;
-    el("btn-submit-fit").disabled = !(canSubmit && sync.clientRunning && sync.selectedPaired);
-    el("btn-inspect-fit").disabled = !(sync.clientRunning && sync.selectedPaired);
+    el("btn-submit-fit").disabled = !(canSubmit && fitReady);
+    el("btn-inspect-fit").disabled = !fitReady;
+    el("btn-preview-fit").disabled = !fitReady;
   }
 
   async function init() {
@@ -200,12 +233,11 @@
         const insp = await api().InspectCurrentFit({
           name: el("fit-name").value,
           notes: el("fit-notes").value,
-          assemblyOverride: el("fit-template").value,
         });
         if (insp.canSubmit) {
           setAlert(
             el("fit-feedback"),
-            `Ready to submit: ${insp.assemblyName} (${insp.mappedItems.length} mapped modules, ${insp.sectionCount} sections).`,
+            `Ready to submit: ${formatInspectionSummary(insp)}.`,
             "ok"
           );
         } else {
@@ -220,6 +252,49 @@
       }
     });
 
+    el("btn-preview-fit").addEventListener("click", async () => {
+      if (!window.ReapersFitPreview) {
+        setAlert(el("fit-feedback"), "3D preview renderer failed to load.", "error");
+        return;
+      }
+      setAlert(el("fit-feedback"), "Loading 3D preview from live telemetry…", "info");
+      try {
+        const insp = await api().InspectCurrentFit({
+          name: el("fit-name").value,
+          notes: el("fit-notes").value,
+        });
+        if (!insp.canSubmit || !insp.payload) {
+          setAlert(
+            el("fit-feedback"),
+            insp.deferredReason || "Unable to map current ship fit.",
+            "warn"
+          );
+          return;
+        }
+        const catalog = await loadCatalog();
+        closePreviewModal();
+        el("fit-preview-title").textContent = insp.payload.name || insp.assemblyName;
+        el("fit-preview-meta").textContent = formatInspectionSummary(insp);
+        el("fit-preview-modal").hidden = false;
+        activePreview = window.ReapersFitPreview.mount(el("fit-preview-canvas"), catalog, insp.payload);
+        setAlert(el("fit-feedback"), `Previewing ${formatInspectionSummary(insp)}.`, "ok");
+      } catch (err) {
+        closePreviewModal();
+        setAlert(el("fit-feedback"), String(err), "error");
+      }
+    });
+
+    el("btn-preview-reset").addEventListener("click", () => {
+      if (activePreview) activePreview.resetView();
+    });
+    el("btn-preview-close").addEventListener("click", closePreviewModal);
+    el("fit-preview-modal").addEventListener("click", (e) => {
+      if (e.target === el("fit-preview-modal")) closePreviewModal();
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !el("fit-preview-modal").hidden) closePreviewModal();
+    });
+
     el("fit-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       setAlert(el("fit-feedback"), "Submitting current fit…", "info");
@@ -227,7 +302,6 @@
         const saved = await api().SubmitCurrentFit({
           name: el("fit-name").value,
           notes: el("fit-notes").value,
-          assemblyOverride: el("fit-template").value,
         });
         setAlert(el("fit-feedback"), `Saved fitting "${saved.name}" (id ${saved.id}).`, "ok");
       } catch (err) {

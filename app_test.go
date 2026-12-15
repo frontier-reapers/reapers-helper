@@ -33,9 +33,11 @@ func (stubRunner) Run(_ context.Context, _ string, args []string, stdin []byte) 
 	case "get_ship_state":
 		return []byte(`{"name":"Scout One","type_name":"Reiver"}`), nil, nil
 	case "list_sections":
-		return []byte(`{"assembly_id":"16","sections":[{"id":"0"}]}`), nil, nil
+		return []byte(`{"sections":[{"section_id":10,"type_id":98357,"type_name":"Exclave General Root 02","root":true}]}`), nil, nil
 	case "list_modules":
-		return []byte(`{"modules":[{"module_id":"m1","type_id":95302,"type_name":"Crude Generator","placement":"interior","section_id":"0","position":[0,0,0],"size":[1,1,1],"rotation":[0,1,2]}]}`), nil, nil
+		return []byte(`{"ship_powered":true,"modules":[{"module_id":"m1","type_id":95302,"type_name":"Emergency Printer","online":true,"placement":{"section_id":10,"x":-1,"y":-4,"level":0,"rotation":0,"tip_x":0,"tip_y":0}}]}`), nil, nil
+	case "list_module_links":
+		return []byte(`{"links":[]}`), nil, nil
 	default:
 		return []byte(`{}`), nil, nil
 	}
@@ -99,6 +101,9 @@ func TestAppSubmitSitrepAndCurrentFit(t *testing.T) {
 	fit, err := app.SubmitCurrentFit(FitSubmitInput{Name: "Scout One", Notes: "Test"})
 	if err != nil || fit.ID != "fit-uuid" {
 		t.Fatalf("SubmitCurrentFit = (%+v, %v)", fit, err)
+	}
+	if catJSON := app.GetFittingCatalog(); len(catJSON) < 1000 {
+		t.Fatalf("GetFittingCatalog returned unexpectedly small JSON (%d bytes)", len(catJSON))
 	}
 
 	rep, err := app.SubmitSitrep(SitrepFormInput{ObservedFact: "Saw hostile scout at gate"})

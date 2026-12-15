@@ -11,7 +11,7 @@ Built with **Go** and **Wails v2** (native OS WebView: WebView2 on Windows, WKWe
 - **Transparent OAuth 2.1 + PKCE sign-in**: Authenticates via your system browser against `https://arsenal.reapers.win` (overridable via `REAPERS_ARSENAL_ORIGIN` for local dev), displays the connected EVE Frontier wallet and submission character, and stores all OAuth tokens exclusively in your **OS keychain** (Windows Credential Manager, macOS Keychain, Linux Secret Service).
 - **Background Map & Killmail Sync**: Syncs discovered star-map systems, system survey metadata, stargate connections, and (where documented) kill reports to Reapers Arsenal.
 - **Basic Helper Actions**:
-  - **Submit Current Fit**: Reads active ship sections/modules via GhostProtocol and submits mapped v2 fittings to Reapers Arsenal.
+  - **Submit Current Fit**: Reads active ship sections, modules, and links via GhostProtocol (`list_sections`, `list_modules`, `list_module_links`), maps arbitrary composite hulls against the embedded Stillness static catalog (`v3` schema), previews them on demand in a 3D Three.js modal (**Preview**), and submits to Reapers Arsenal.
   - **Submit Intel SITREP**: Basic submission-only form (no SITREP viewer) pre-linked to your current solar system.
 
 ## Security & Transparency

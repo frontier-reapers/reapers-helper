@@ -88,11 +88,12 @@ type SystemMapInfo struct {
 	BeltCount     *int   `json:"beltCount,omitempty"`
 }
 
-// ShipSnapshot captures the read-only ship, section, and module responses from GhostProtocol.
+// ShipSnapshot captures the read-only ship, section, module, and link responses from GhostProtocol.
 type ShipSnapshot struct {
 	ShipState map[string]any `json:"shipState"`
 	Sections  map[string]any `json:"sections"`
 	Modules   map[string]any `json:"modules"`
+	Links     map[string]any `json:"links,omitempty"`
 }
 
 // Client wraps read-only GhostProtocol CLI invocations.
@@ -476,7 +477,7 @@ func (c *Client) GetMapInfo(ctx context.Context, character, solarSystemID string
 	return info, nil
 }
 
-// GetShipSnapshot reads get_ship_state, list_sections, and list_modules.
+// GetShipSnapshot reads get_ship_state, list_sections, list_modules, and best-effort list_module_links.
 func (c *Client) GetShipSnapshot(ctx context.Context, character string) (*ShipSnapshot, error) {
 	state, err := c.Call(ctx, character, "get_ship_state", nil)
 	if err != nil {
@@ -490,7 +491,11 @@ func (c *Client) GetShipSnapshot(ctx context.Context, character string) (*ShipSn
 	if err != nil {
 		return nil, err
 	}
-	return &ShipSnapshot{ShipState: state, Sections: sections, Modules: modules}, nil
+	links, err := c.Call(ctx, character, "list_module_links", nil)
+	if err != nil {
+		links = nil
+	}
+	return &ShipSnapshot{ShipState: state, Sections: sections, Modules: modules, Links: links}, nil
 }
 
 // ListKillReports reads `list_kill_reports` for the given kind ("kills" or "losses").

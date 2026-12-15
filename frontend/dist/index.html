@@ -85,7 +85,7 @@
     <section class="card" aria-labelledby="heading-fit">
       <div class="card-head">
         <h2 id="heading-fit">Submit Current Fit</h2>
-        <span class="mono muted small">Read-only export</span>
+        <span class="mono muted small">Composite hull v3</span>
       </div>
       <form id="fit-form" class="form">
         <div class="form-row">
@@ -94,22 +94,13 @@
             <input id="fit-name" type="text" maxlength="80" placeholder="Optional (defaults to ship name)">
           </label>
           <label>
-            <span>Template Override</span>
-            <select id="fit-template">
-              <option value="">Auto-detect</option>
-              <option value="2">2 — Respawn</option>
-              <option value="16">16 — Reiver</option>
-              <option value="38">38 — Utility Root 02</option>
-              <option value="39">39 — Utility Root 02 (Variant)</option>
-            </select>
+            <span>Notes</span>
+            <input id="fit-notes" type="text" maxlength="500" placeholder="Optional fitting notes">
           </label>
         </div>
-        <label>
-          <span>Notes</span>
-          <input id="fit-notes" type="text" maxlength="500" placeholder="Optional fitting notes">
-        </label>
         <div class="btn-group">
           <button id="btn-inspect-fit" class="btn btn-secondary" type="button">Inspect Ship Fit</button>
+          <button id="btn-preview-fit" class="btn btn-secondary" type="button">Preview</button>
           <button id="btn-submit-fit" class="btn btn-primary" type="submit">Submit Current Fit</button>
         </div>
         <div id="fit-feedback" class="alert" hidden></div>
@@ -154,6 +145,25 @@
     </section>
   </main>
 
+  <div id="fit-preview-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="fit-preview-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h3 id="fit-preview-title">3D Ship Fit Preview</h3>
+          <span id="fit-preview-meta" class="mono muted small"></span>
+        </div>
+        <div class="btn-group">
+          <button id="btn-preview-reset" class="btn btn-secondary btn-sm" type="button">Reset View</button>
+          <button id="btn-preview-close" class="btn btn-secondary btn-sm" type="button">Close</button>
+        </div>
+      </div>
+      <div class="modal-canvas-wrap">
+        <canvas id="fit-preview-canvas"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <script src="fitting-preview.bundle.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

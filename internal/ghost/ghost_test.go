@@ -56,6 +56,14 @@ func TestListClientsPairAndTelemetry(t *testing.T) {
 			return []byte(`{"solar_system_id":30000001,"solar_system_name":"SYS|001","crude_umbra":2.5,"infestation_index":1}`), nil, nil
 		case "get_map_info":
 			return []byte(`{"body":[{"caption":"Spectral Class","text":"G2V"},{"caption":"Planets","text":"6"},{"caption":"Asteroid Belts","text":"12"}]}`), nil, nil
+		case "get_ship_state":
+			return []byte(`{"ship_name":"My Ship","type_name":"Assembly"}`), nil, nil
+		case "list_sections":
+			return []byte(`{"sections":[{"section_id":1,"type_id":98357,"root":true}]}`), nil, nil
+		case "list_modules":
+			return []byte(`{"modules":[]}`), nil, nil
+		case "list_module_links":
+			return []byte(`{"links":[{"output_module_id":1,"input_module_id":2}]}`), nil, nil
 		default:
 			return []byte(`{}`), nil, nil
 		}
@@ -88,6 +96,10 @@ func TestListClientsPairAndTelemetry(t *testing.T) {
 	info, err := c.GetMapInfo(ctx, "Reaper One", "30000001")
 	if err != nil || info.SpectralClass != "G" || info.PlanetCount == nil || *info.PlanetCount != 6 {
 		t.Fatalf("GetMapInfo = (%+v, %v)", info, err)
+	}
+	snap, err := c.GetShipSnapshot(ctx, "Reaper One")
+	if err != nil || snap.Links == nil {
+		t.Fatalf("GetShipSnapshot = (%+v, %v)", snap, err)
 	}
 }
 

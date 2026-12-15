@@ -195,28 +195,73 @@ type KillmailSubmissionResponse struct {
 	ArchiveStatus string  `json:"archiveStatus"`
 }
 
+// FittingLayoutSection describes one hull section inside a composite fitting layout.
+type FittingLayoutSection struct {
+	ID         string `json:"id"`
+	PartTypeID int    `json:"partTypeId"`
+	Root       bool   `json:"root"`
+}
+
+// FittingLayoutConnection describes a structural connector joint between two hull sections.
+type FittingLayoutConnection struct {
+	SectionA   string `json:"sectionA"`
+	ConnectorA int    `json:"connectorA"`
+	SectionB   string `json:"sectionB"`
+	ConnectorB int    `json:"connectorB"`
+	Rotation   int    `json:"rotation"`
+}
+
+// FittingLayout stores the composite hull graph for schemaVersion 3 fittings.
+type FittingLayout struct {
+	Sections    []FittingLayoutSection    `json:"sections"`
+	Connections []FittingLayoutConnection `json:"connections"`
+}
+
+// FittingModuleLink describes an output->input module link (e.g. Cast Vector Controller -> Lantern).
+type FittingModuleLink struct {
+	OutputItemID string `json:"outputItemId"`
+	InputItemID  string `json:"inputItemId"`
+	PortKind     *int   `json:"portKind,omitempty"`
+}
+
+// FittingGpOrientation preserves lossless GhostProtocol interior rotation degrees.
+type FittingGpOrientation struct {
+	Rotation int `json:"rotation"`
+	TipX     int `json:"tipX"`
+	TipY     int `json:"tipY"`
+}
+
 // FittingItem matches shared/fitting-contracts.ts FittingItem.
 type FittingItem struct {
-	ID        string `json:"id"`
-	Kind      string `json:"kind"` // "interior" or "exterior"
-	TypeID    int    `json:"typeId"`
-	Name      string `json:"name"`
-	SectionID string `json:"sectionId"`
-	Rotation  []int  `json:"rotation,omitempty"`
-	Size      []int  `json:"size,omitempty"`
-	Position  []int  `json:"position,omitempty"`
-	Point     string `json:"point,omitempty"`
+	ID            string                `json:"id"`
+	Kind          string                `json:"kind"` // "interior", "exterior", or "port"
+	TypeID        int                   `json:"typeId"`
+	Name          string                `json:"name"`
+	SectionID     string                `json:"sectionId"`
+	Rotation      []int                 `json:"rotation,omitempty"`
+	Size          []int                 `json:"size,omitempty"`
+	Position      []int                 `json:"position,omitempty"`
+	GPAnchor      []int                 `json:"gpAnchor,omitempty"`
+	GPOrientation *FittingGpOrientation `json:"gpOrientation,omitempty"`
+	Point         string                `json:"point,omitempty"`
+	QuarterTurns  *int                  `json:"quarterTurns,omitempty"`
+	ConnectorID   *int                  `json:"connectorId,omitempty"`
+	Online        *bool                 `json:"online,omitempty"`
+	ChargeTypeID  *int                  `json:"chargeTypeId,omitempty"`
 }
 
 // FittingPayload matches POST /api/fittings.
 type FittingPayload struct {
-	Name          string        `json:"name"`
-	Notes         *string       `json:"notes"`
-	AssemblyID    string        `json:"assemblyId"`
-	AssemblyName  string        `json:"assemblyName"`
-	SchemaVersion int           `json:"schemaVersion"`
-	SourceBuild   string        `json:"sourceBuild"`
-	Items         []FittingItem `json:"items"`
+	Name          string              `json:"name"`
+	Notes         *string             `json:"notes"`
+	AssemblyID    string              `json:"assemblyId"`
+	AssemblyName  string              `json:"assemblyName"`
+	SchemaVersion int                 `json:"schemaVersion"`
+	SourceBuild   string              `json:"sourceBuild"`
+	Layout        *FittingLayout      `json:"layout,omitempty"`
+	Links         []FittingModuleLink `json:"links,omitempty"`
+	ShipPowered   *bool               `json:"shipPowered,omitempty"`
+	Items         []FittingItem       `json:"items"`
 }
 
 // SavedFittingSummary matches GET /api/fittings items.
@@ -228,6 +273,8 @@ type SavedFittingSummary struct {
 	AssemblyName  string  `json:"assemblyName"`
 	InteriorCount int     `json:"interiorCount"`
 	ExteriorCount int     `json:"exteriorCount"`
+	PortCount     int     `json:"portCount"`
+	SectionCount  *int    `json:"sectionCount,omitempty"`
 	Version       int     `json:"version"`
 	UpdatedAt     int64   `json:"updatedAt"`
 }

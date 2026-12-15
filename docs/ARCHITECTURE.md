@@ -38,6 +38,6 @@
 
 The following capabilities are intentionally deferred and do not block core operation:
 
-1. **Pushing fittings into the EVE Frontier client**: Requires write GhostProtocol scopes (`ship`, `build`, `cargo`) and live client verification.
-2. **Automatic placement mapping for hulls without GhostProtocol template/cell fields**: `POST /api/fittings` validates Cycle 8 v2 assembly templates (`2`, `16`, `38`, `39`) with interior grid cells and exterior mount points. When `list_sections` / `list_modules` omit template IDs or placement coordinates, Reapers Helper reports the exact gap rather than submitting invalid payloads.
+1. **Pushing fittings into the EVE Frontier client**: Requires write GhostProtocol scopes (`ship`, `build`, `cargo`) and live client verification. Full reconfiguration metadata (`layout` joints/connectors, `gpAnchor`, `gpOrientation`, `quarterTurns`, `port` mounts, `links`, `online`, `chargeTypeId`, `shipPowered`) is captured in `schemaVersion: 3` payloads ready for future write-scope reconfiguration.
+2. **Unmapped custom module placements**: If `list_sections` omits `type_id` or `list_modules` omits placement coordinates/cells, Reapers Helper reports the exact gap rather than submitting invalid payloads.
 3. **Unrecognized `list_kill_reports` response schemas**: `internal/killmail` accepts either direct Carbon `raw_text` or structured kill-report fields. Entries missing required fields (or client-side `list_kill_reports` caching caveats) are skipped cleanly with a status note and do not interrupt map syncing.

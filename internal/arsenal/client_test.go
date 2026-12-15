@@ -77,7 +77,11 @@ func TestClientEndpointsAndHeaders(t *testing.T) {
 	if err != nil || receipt.ID != "rep-1" {
 		t.Fatalf("SubmitSitrep = (%+v, %v)", receipt, err)
 	}
-	fit, err := c.CreateFitting(ctx, FittingPayload{Name: "Recon", AssemblyID: "2", AssemblyName: "Hull", SchemaVersion: 2, SourceBuild: "3836092"})
+	fit, err := c.CreateFitting(ctx, FittingPayload{
+		Name: "Recon", AssemblyID: "custom", AssemblyName: "Exclave General Root 02",
+		SchemaVersion: 3, SourceBuild: "3849587",
+		Layout: &FittingLayout{Sections: []FittingLayoutSection{{ID: "0", PartTypeID: 98357, Root: true}}},
+	})
 	if err != nil || fit.ID != "fit-1" {
 		t.Fatalf("CreateFitting = (%+v, %v)", fit, err)
 	}
