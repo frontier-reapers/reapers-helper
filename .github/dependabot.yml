@@ -1,0 +1,20 @@
+version: 2
+multi-ecosystem-groups:
+  all-updates:
+    schedule:
+      interval: "weekly"
+
+updates:
+  - package-ecosystem: "gomod"
+    directory: "/"
+    patterns:
+      - "*"
+    multi-ecosystem-group: "all-updates"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    patterns:
+      - "*"
+    multi-ecosystem-group: "all-updates"
+    open-pull-requests-limit: 5
