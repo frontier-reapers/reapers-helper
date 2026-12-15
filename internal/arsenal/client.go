@@ -99,11 +99,33 @@ func (s *FlexString) UnmarshalJSON(data []byte) error {
 }
 
 type WorldRecord struct {
-	ID     string     `json:"id"`
-	Server string     `json:"server"`
-	Era    FlexString `json:"era"`
-	Cycle  FlexString `json:"cycle"`
-	Active FlexBool   `json:"active"`
+	ID       string     `json:"id"`
+	WorldKey string     `json:"world_key"`
+	Server   string     `json:"server"`
+	Era      FlexString `json:"era"`
+	Cycle    FlexString `json:"cycle"`
+	Active   FlexBool   `json:"active"`
+}
+
+// DisplayName returns the human-readable world key (e.g. "stillness:e2c8"),
+// falling back to formatting server/era/cycle or the raw ID.
+func (w WorldRecord) DisplayName() string {
+	if key := strings.TrimSpace(w.WorldKey); key != "" {
+		return key
+	}
+	server := strings.TrimSpace(w.Server)
+	era := strings.TrimSpace(string(w.Era))
+	cycle := strings.TrimSpace(string(w.Cycle))
+	switch {
+	case server != "" && era != "" && cycle != "":
+		return fmt.Sprintf("%s:e%sc%s", server, era, cycle)
+	case server != "" && cycle != "":
+		return fmt.Sprintf("%s:c%s", server, cycle)
+	case server != "":
+		return server
+	default:
+		return strings.TrimSpace(w.ID)
+	}
 }
 
 // WorldCatalog is returned by GET /api/worlds.
@@ -111,6 +133,21 @@ type WorldCatalog struct {
 	Items         []WorldRecord `json:"items"`
 	Version       int64         `json:"version"`
 	ActiveWorldID string        `json:"activeWorldId"`
+}
+
+// ActiveWorldName resolves the human-readable name for ActiveWorldID from Items,
+// falling back to ActiveWorldID if no matching record is present.
+func (c WorldCatalog) ActiveWorldName() string {
+	id := strings.TrimSpace(c.ActiveWorldID)
+	if id == "" {
+		return ""
+	}
+	for _, item := range c.Items {
+		if strings.TrimSpace(item.ID) == id {
+			return item.DisplayName()
+		}
+	}
+	return id
 }
 
 // GraphSystem is a system item returned by GET /api/graph?kind=systems.

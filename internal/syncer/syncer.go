@@ -60,6 +60,7 @@ type Status struct {
 	CurrentSystemName   string             `json:"currentSystemName"`
 	CurrentSystemRecID  string             `json:"currentSystemRecordId"`
 	ActiveWorldID       string             `json:"activeWorldId"`
+	ActiveWorldName     string             `json:"activeWorldName"`
 	ActiveWorldVersion  int64              `json:"activeWorldVersion"`
 	Paused              bool               `json:"paused"`
 	Syncing             bool               `json:"syncing"`
@@ -169,6 +170,7 @@ func (s *Syncer) SetAuthenticated(auth bool, preferredCharacter string) {
 	if !auth {
 		s.cachedWorldID = ""
 		s.status.ActiveWorldID = ""
+		s.status.ActiveWorldName = ""
 		s.status.ActiveWorldVersion = 0
 		s.status.LastError = ""
 	}
@@ -394,6 +396,7 @@ func (s *Syncer) syncMapData(ctx context.Context, charName string) (string, erro
 
 	s.mu.Lock()
 	s.status.ActiveWorldID = worlds.ActiveWorldID
+	s.status.ActiveWorldName = worlds.ActiveWorldName()
 	s.status.ActiveWorldVersion = worlds.Version
 	s.mu.Unlock()
 

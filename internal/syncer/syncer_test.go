@@ -61,7 +61,19 @@ type fakeArsenal struct {
 }
 
 func (a *fakeArsenal) GetWorlds(context.Context) (*arsenal.WorldCatalog, error) {
-	return &arsenal.WorldCatalog{ActiveWorldID: "stillness:c8", Version: 3}, nil
+	const worldUUID = "550e8400-e29b-41d4-a716-446655440000"
+	return &arsenal.WorldCatalog{
+		ActiveWorldID: worldUUID,
+		Version:       3,
+		Items: []arsenal.WorldRecord{{
+			ID:       worldUUID,
+			WorldKey: "stillness:e2c8",
+			Server:   "stillness",
+			Era:      "2",
+			Cycle:    "8",
+			Active:   true,
+		}},
+	}, nil
 }
 
 func (a *fakeArsenal) ListSystems(context.Context, string) ([]arsenal.GraphSystem, error) {
@@ -141,11 +153,21 @@ func TestSyncerIdleWhenClientClosedAndSyncsWhenOpen(t *testing.T) {
 	if !st.ClientRunning || st.SystemsSynced != 2 || st.SurveysSynced != 1 || st.ConnectionsSynced != 1 || st.KillmailsSynced != 1 {
 		t.Fatalf("unexpected first sync status: %+v", st)
 	}
+	if st.ActiveWorldID != "550e8400-e29b-41d4-a716-446655440000" || st.ActiveWorldName != "stillness:e2c8" {
+		t.Fatalf("unexpected active world in status: id=%q name=%q", st.ActiveWorldID, st.ActiveWorldName)
+	}
 
 	// Second immediate sync deduplicates cleanly (no redundant writes).
 	st = s.SyncOnce(context.Background())
 	if ar.createdSys != 2 || ar.createdSurv != 1 || ar.createdConn != 1 || ar.createdKm != 1 {
 		t.Fatalf("expected deduped second sync, got counts sys=%d surv=%d conn=%d km=%d",
 			ar.createdSys, ar.createdSurv, ar.createdConn, ar.createdKm)
+	}
+
+	// Logging out clears active world ID and name.
+	s.SetAuthenticated(false, "")
+	st = s.Status()
+	if st.ActiveWorldID != "" || st.ActiveWorldName != "" {
+		t.Fatalf("expected active world cleared on logout, got id=%q name=%q", st.ActiveWorldID, st.ActiveWorldName)
 	}
 }

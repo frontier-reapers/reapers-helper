@@ -116,9 +116,12 @@
     el("btn-pause").textContent = sync.paused ? "Resume" : "Pause";
     el("btn-sync-now").disabled = !!sync.syncing;
 
-    el("world-value").textContent = sync.activeWorldId
-      ? `${sync.activeWorldId} (v${sync.activeWorldVersion})`
+    const worldEl = el("world-value");
+    const worldLabel = sync.activeWorldName || sync.activeWorldId;
+    worldEl.textContent = worldLabel
+      ? `${worldLabel} (v${sync.activeWorldVersion})`
       : "—";
+    worldEl.title = sync.activeWorldId || "";
     el("system-value").textContent = sync.currentSystemName
       ? `${sync.currentSystemName} (${sync.currentSystemId})`
       : "—";

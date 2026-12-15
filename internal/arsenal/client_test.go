@@ -102,3 +102,59 @@ func TestGetWorldsNumericFields(t *testing.T) {
 		t.Fatalf("unexpected items: %+v", worlds.Items)
 	}
 }
+
+func TestWorldCatalogActiveWorldName(t *testing.T) {
+	const worldUUID = "550e8400-e29b-41d4-a716-446655440000"
+
+	t.Run("prefers world_key for matching activeWorldId", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"items":[{"id":"` + worldUUID + `","world_key":"stillness:e2c8","server":"stillness","era":2,"cycle":8,"active":1}],"version":9,"activeWorldId":"` + worldUUID + `"}`))
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.URL, staticToken("tok-123"), srv.Client())
+		worlds, err := c.GetWorlds(context.Background())
+		if err != nil {
+			t.Fatalf("GetWorlds: %v", err)
+		}
+		if worlds.Items[0].WorldKey != "stillness:e2c8" {
+			t.Fatalf("WorldKey = %q, want %q", worlds.Items[0].WorldKey, "stillness:e2c8")
+		}
+		if got := worlds.ActiveWorldName(); got != "stillness:e2c8" {
+			t.Fatalf("ActiveWorldName() = %q, want %q", got, "stillness:e2c8")
+		}
+	})
+
+	t.Run("formats server era cycle when world_key missing and handles nulls", func(t *testing.T) {
+		var worlds WorldCatalog
+		raw := `{"items":[{"id":"` + worldUUID + `","server":"stillness","era":2,"cycle":8,"active":1},{"id":"other-id","server":null,"era":null,"cycle":null,"active":0}],"version":4,"activeWorldId":"` + worldUUID + `"}`
+		if err := json.Unmarshal([]byte(raw), &worlds); err != nil {
+			t.Fatalf("Unmarshal: %v", err)
+		}
+		if got := worlds.ActiveWorldName(); got != "stillness:e2c8" {
+			t.Fatalf("ActiveWorldName() = %q, want %q", got, "stillness:e2c8")
+		}
+		if got := worlds.Items[1].DisplayName(); got != "other-id" {
+			t.Fatalf("Items[1].DisplayName() = %q, want %q", got, "other-id")
+		}
+	})
+
+	t.Run("falls back to activeWorldId when item missing", func(t *testing.T) {
+		worlds := WorldCatalog{
+			ActiveWorldID: worldUUID,
+			Items:         []WorldRecord{{ID: "different-id", WorldKey: "stillness:e2c7"}},
+		}
+		if got := worlds.ActiveWorldName(); got != worldUUID {
+			t.Fatalf("ActiveWorldName() = %q, want %q", got, worldUUID)
+		}
+	})
+
+	t.Run("empty activeWorldId returns empty string", func(t *testing.T) {
+		worlds := WorldCatalog{
+			Items: []WorldRecord{{ID: worldUUID, WorldKey: "stillness:e2c8"}},
+		}
+		if got := worlds.ActiveWorldName(); got != "" {
+			t.Fatalf("ActiveWorldName() = %q, want empty string", got)
+		}
+	})
+}
