@@ -19,8 +19,9 @@ jobs:
             artifact: reapers-helper-linux-amd64
             tags: desktop,production,webkit2_41
             ldflags: -s -w
-          - os: macos-latest
+          - os: macos-26-intel
             artifact: reapers-helper-darwin-arm64
+            goarch: arm64
             tags: desktop,production
             ldflags: -s -w
           - os: windows-latest
@@ -54,6 +55,11 @@ jobs:
           if [ "${{ runner.os }}" = "Windows" ]; then
             "$(go env GOPATH)/bin/wails" build -s -skipbindings -nosyncgomod -m -ldflags "${VERSION_LDFLAG}" -o "${{ matrix.artifact }}"
             mv "build/bin/${{ matrix.artifact }}" "dist/${{ matrix.artifact }}"
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            GOOS=darwin GOARCH="${{ matrix.goarch }}" CGO_ENABLED=1 \
+              go build -tags "${{ matrix.tags }}" -ldflags "${{ matrix.ldflags }} ${VERSION_LDFLAG}" -o "dist/${{ matrix.artifact }}" .
+            file "dist/${{ matrix.artifact }}"
+            file "dist/${{ matrix.artifact }}" | grep -q "arm64"
           else
             go build -tags "${{ matrix.tags }}" -ldflags "${{ matrix.ldflags }} ${VERSION_LDFLAG}" -o "dist/${{ matrix.artifact }}" .
           fi
