@@ -1,6 +1,8 @@
+![Reapers Helper — Lightweight EVE Frontier GhostProtocol desktop companion for Reapers Arsenal](docs/assets/social-banner.png)
+
 # Reapers Helper
 
-Lightweight, open-source desktop helper connecting EVE Frontier's local **GhostProtocol** CLI to the **Reapers Arsenal** Member API.
+Lightweight, open-source desktop helper connecting EVE Frontier's local **GhostProtocol** CLI to the **[Reapers Arsenal](https://arsenal.reapers.win)** Member API.
 
 Built with **Go** and **Wails v2** (native OS WebView: WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux — no bundled Chromium).
 
@@ -8,7 +10,7 @@ Built with **Go** and **Wails v2** (native OS WebView: WebView2 on Windows, WKWe
 
 - **Minimal GhostProtocol permissions (`observe` only)**: Pairs read-only with the local EVE Frontier client. It cannot fly your ship, touch your cargo, or sign wallet transactions.
 - **Minimal resource footprint**: Monitors whether `exefile.exe` (or `EVE Frontier` on macOS) is running using native OS process inspection. When the game is closed, Reapers Helper stays idle and never invokes GhostProtocol. When open, it syncs on a low-frequency background timer (default 45s) with in-memory deduplication.
-- **Transparent OAuth 2.1 + PKCE sign-in**: Authenticates via your system browser against `https://arsenal.reapers.win` (overridable via `REAPERS_ARSENAL_ORIGIN` for local dev), displays the connected EVE Frontier wallet and submission character, and stores all OAuth tokens exclusively in your **OS keychain** (Windows Credential Manager, macOS Keychain, Linux Secret Service).
+- **Transparent OAuth 2.1 + PKCE sign-in**: Authenticates via your system browser against [Reapers Arsenal](https://arsenal.reapers.win) (`https://arsenal.reapers.win`, overridable via `REAPERS_ARSENAL_ORIGIN` for local dev), displays the connected EVE Frontier wallet and submission character, and stores all OAuth tokens exclusively in your **OS keychain** (Windows Credential Manager, macOS Keychain, Linux Secret Service).
 - **Background Map & Killmail Sync**: Syncs discovered star-map systems, system survey metadata, stargate connections, and (where documented) kill reports to Reapers Arsenal.
 - **Basic Helper Actions**:
   - **Submit Current Fit**: Reads active ship sections, modules, and links via GhostProtocol (`list_sections`, `list_modules`, `list_module_links`), maps arbitrary composite hulls against the embedded Stillness static catalog (`v3` schema), previews them on demand in a 3D Three.js modal (**Preview**), and submits to Reapers Arsenal.
@@ -61,6 +63,13 @@ Prebuilt Windows, macOS, and Linux binaries on GitHub Releases are currently uns
 ## Deferred Features
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#deferred-features) for capabilities intentionally deferred until upstream GhostProtocol schemas or write-scope testing are available (e.g. pushing fittings into the EVE Frontier client, unmapped live fitting cell geometry, and undocumented kill-report fields).
+
+## Community & Policies
+
+- [Contributing Guide](CONTRIBUTING.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+- [Accessibility Statement](ACCESSIBILITY.md)
+- [Security Policy](SECURITY.md)
 
 ## License
 

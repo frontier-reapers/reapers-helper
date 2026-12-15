@@ -1,0 +1,57 @@
+name: Accessibility Report
+description: Report an accessibility barrier in the Reapers Helper UI or documentation
+title: "[Accessibility]: "
+labels: ["accessibility"]
+body:
+  - type: textarea
+    id: barrier
+    attributes:
+      label: Accessibility Barrier
+      description: Describe the barrier you encountered and how it affects using Reapers Helper.
+      placeholder: Tell us what prevented or hindered access...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      options:
+        - Desktop UI / Forms & Controls
+        - 3D Ship Fit Preview Modal
+        - Keyboard Navigation / Focus
+        - Screen Reader / Assistive Technology
+        - Contrast / Typography / Zoom
+        - Documentation / README
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Operating System & Assistive Technology
+      description: e.g. Windows 11 + NVDA, macOS + VoiceOver, Linux + Orca, or keyboard-only.
+      placeholder: Windows 11 / Keyboard-only
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: How can maintainers reproduce this barrier?
+      placeholder: |
+        1. Open Reapers Helper
+        2. Navigate with Tab to '...'
+        3. Observe '...'
+    validations:
+      required: false
+
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested Improvement
+      description: Optional suggestions on how we can resolve this barrier.
+    validations:
+      required: false

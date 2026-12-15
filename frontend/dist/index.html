@@ -26,11 +26,11 @@
     <section class="card" aria-labelledby="heading-status">
       <div class="card-head">
         <h2 id="heading-status">Connection &amp; Identity</h2>
-        <span id="api-badge" class="badge badge-off">Disconnected</span>
+        <span id="api-badge" class="badge badge-off" role="status" aria-live="polite">Disconnected</span>
       </div>
 
-      <div id="auth-error" class="alert alert-error" hidden></div>
-      <div id="mismatch-warning" class="alert alert-warn" hidden>
+      <div id="auth-error" class="alert alert-error" role="alert" hidden></div>
+      <div id="mismatch-warning" class="alert alert-warn" role="status" aria-live="polite" hidden>
         Local EVE Frontier character differs from your Reapers Arsenal submission character. Submissions will be attributed to your connected Reapers Arsenal character.
       </div>
 
@@ -61,9 +61,9 @@
         </div>
       </div>
 
-      <p id="sync-message" class="status-line">Idle</p>
-      <div id="sync-error" class="alert alert-error" hidden></div>
-      <div id="killmail-note" class="alert alert-info" hidden></div>
+      <p id="sync-message" class="status-line" role="status" aria-live="polite">Idle</p>
+      <div id="sync-error" class="alert alert-error" role="alert" hidden></div>
+      <div id="killmail-note" class="alert alert-info" role="status" aria-live="polite" hidden></div>
 
       <dl class="kv kv-compact">
         <dt>Active World</dt>
@@ -103,7 +103,7 @@
           <button id="btn-preview-fit" class="btn btn-secondary" type="button">Preview</button>
           <button id="btn-submit-fit" class="btn btn-primary" type="submit">Submit Current Fit</button>
         </div>
-        <div id="fit-feedback" class="alert" hidden></div>
+        <div id="fit-feedback" class="alert" role="status" aria-live="polite" hidden></div>
       </form>
     </section>
 
@@ -140,7 +140,7 @@
         <div class="btn-group">
           <button id="btn-submit-sitrep" class="btn btn-primary" type="submit">Submit SITREP</button>
         </div>
-        <div id="sitrep-feedback" class="alert" hidden></div>
+        <div id="sitrep-feedback" class="alert" role="status" aria-live="polite" hidden></div>
       </form>
     </section>
   </main>
@@ -158,7 +158,7 @@
         </div>
       </div>
       <div class="modal-canvas-wrap">
-        <canvas id="fit-preview-canvas"></canvas>
+        <canvas id="fit-preview-canvas" role="img" aria-label="Interactive 3D preview of the current ship fitting"></canvas>
       </div>
     </div>
   </div>

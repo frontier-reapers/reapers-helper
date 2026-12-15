@@ -1,0 +1,99 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Reapers Helper
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please do **not** include OAuth tokens, OS keychain secrets, wallet signatures, or private credentials.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including what you expected to happen and what actually happened.
+      placeholder: Tell us what you saw...
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Provide numbered steps to reproduce the issue.
+      placeholder: |
+        1. Launch Reapers Helper
+        2. Click '...'
+        3. Observe error '...'
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which area of Reapers Helper was affected?
+      options:
+        - OAuth / Sign-in & OS Keychain
+        - GhostProtocol Pairing / Observation
+        - Background Sync (Map / Surveys / Gates / Killmails)
+        - Ship Fitting Inspection / 3D Preview / Submission
+        - Intel SITREP Submission
+        - Desktop UI / Window
+        - Build / Release / CI
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (WebKitGTK 4.1)
+        - Linux (WebKitGTK 4.0)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: server
+    attributes:
+      label: EVE Frontier Server
+      options:
+        - stillness
+        - liminality
+        - Not applicable
+    validations:
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: Version or Commit
+      description: Release tag (e.g. v0.1.0) or git commit SHA.
+      placeholder: e.g., v0.1.0 or commit SHA
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Error Output
+      description: Paste any relevant UI error messages, terminal output, or screenshots (ensure no tokens are included).
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-submission Checks
+      options:
+        - label: I searched existing issues to avoid filing a duplicate.
+          required: false
+        - label: I confirmed no OAuth tokens, keychain secrets, or credentials are included.
+          required: true
