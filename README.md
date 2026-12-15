@@ -1,0 +1,63 @@
+# Reapers Helper
+
+Lightweight, open-source desktop helper connecting EVE Frontier's local **GhostProtocol** CLI to the **Reapers Arsenal** Member API.
+
+Built with **Go** and **Wails v2** (native OS WebView: WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux — no bundled Chromium).
+
+## What It Does
+
+- **Minimal GhostProtocol permissions (`observe` only)**: Pairs read-only with the local EVE Frontier client. It cannot fly your ship, touch your cargo, or sign wallet transactions.
+- **Minimal resource footprint**: Monitors whether `exefile.exe` (or `EVE Frontier` on macOS) is running using native OS process inspection. When the game is closed, Reapers Helper stays idle and never invokes GhostProtocol. When open, it syncs on a low-frequency background timer (default 45s) with in-memory deduplication.
+- **Transparent OAuth 2.1 + PKCE sign-in**: Authenticates via your system browser against `https://arsenal.reapers.win` (overridable via `REAPERS_ARSENAL_ORIGIN` for local dev), displays the connected EVE Frontier wallet and submission character, and stores all OAuth tokens exclusively in your **OS keychain** (Windows Credential Manager, macOS Keychain, Linux Secret Service).
+- **Background Map & Killmail Sync**: Syncs discovered star-map systems, system survey metadata, stargate connections, and (where documented) kill reports to Reapers Arsenal.
+- **Basic Helper Actions**:
+  - **Submit Current Fit**: Reads active ship sections/modules via GhostProtocol and submits mapped v2 fittings to Reapers Arsenal.
+  - **Submit Intel SITREP**: Basic submission-only form (no SITREP viewer) pre-linked to your current solar system.
+
+## Security & Transparency
+
+- **Zero hidden telemetry**: Reapers Helper talks only to your local `ghostprotocol` CLI and the configured Reapers Arsenal origin.
+- **OS Keychain only**: Refresh and access tokens are never written to plaintext files or logs.
+- **Logging out revokes access**: Clicking **Log Out** sends RFC 7009 token revocation to `/api/oauth/revoke` and deletes the keychain entry.
+- **Exact OAuth scopes requested**: `account:read map:read map:write killboard:read killboard:write fittings:read fittings:write intel:read intel:write` (you can inspect and narrow scopes on the Reapers Arsenal consent screen).
+
+## Environment Variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `REAPERS_ARSENAL_ORIGIN` | `https://arsenal.reapers.win` | Reapers Arsenal origin (`https://` required; `http://` allowed only for loopback dev hosts). |
+| `GHOSTPROTOCOL_CLI` | Auto-detected | Explicit path to `ghostprotocol.exe` / `ghostprotocol`. |
+| `EVE_FRONTIER_SERVER` | `stillness` | EVE Frontier server directory (`stillness` or `liminality`). |
+| `REAPERS_HELPER_POLL_SECONDS` | `45` | Background sync cadence in seconds when the game client is open (minimum `15`). |
+| `REAPERS_HELPER_CLIENT_CHECK_SECONDS` | `15` | Cadence in seconds for checking whether `exefile.exe` is running (minimum `5`). |
+
+## Building from Source
+
+### Prerequisites
+
+- **Go 1.24+**
+- **Wails v2** (`go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.2`) — or `go build` directly with OS WebView headers:
+  - **Windows**: WebView2 runtime (pre-installed on Windows 10/11)
+  - **macOS**: Xcode Command Line Tools (WKWebView)
+  - **Linux**: `gcc`, `pkg-config`, `gtk3`, and `webkit2gtk-4.1` (build with `-tags webkit2_41`) or `webkit2gtk-4.0`
+
+### Commands
+
+```bash
+# Run unit tests (never contacts ghostprotocol.exe)
+go test -race ./...
+
+# Build desktop binary (Linux with WebKitGTK 4.1)
+go build -tags "desktop,production,webkit2_41" -ldflags "-s -w" -o dist/reapers-helper .
+
+# Or build via Wails CLI
+wails build
+```
+
+## Deferred Features
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#deferred-features) for capabilities intentionally deferred until upstream GhostProtocol schemas or write-scope testing are available (e.g. pushing fittings into the EVE Frontier client, unmapped live fitting cell geometry, and undocumented kill-report fields).
+
+## License
+
+[MIT](LICENSE)

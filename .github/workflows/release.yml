@@ -1,0 +1,80 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.artifact }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: reapers-helper-linux-amd64
+            tags: desktop,production,webkit2_41
+            ldflags: -s -w
+          - os: macos-latest
+            artifact: reapers-helper-darwin-arm64
+            tags: desktop,production
+            ldflags: -s -w
+          - os: windows-latest
+            artifact: reapers-helper-windows-amd64.exe
+            tags: desktop,production
+            ldflags: -s -w -H windowsgui
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install Linux WebView headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+
+      - name: Build release binary
+        shell: bash
+        run: |
+          mkdir -p dist
+          go build -tags "${{ matrix.tags }}" -ldflags "${{ matrix.ldflags }}" -o "dist/${{ matrix.artifact }}" .
+          sha256sum "dist/${{ matrix.artifact }}" > "dist/${{ matrix.artifact }}.sha256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/*
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download build artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p release-assets
+          gh run download "${{ github.run_id }}" --dir release-assets
+          find release-assets -type f -exec mv {} release-assets/ \;
+          find release-assets -mindepth 1 -type d -empty -delete
+          sha256sum release-assets/reapers-helper-* | grep -v '\.sha256$' > release-assets/SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" release-assets/* \
+            --title "Reapers Helper ${{ github.ref_name }}" \
+            --generate-notes

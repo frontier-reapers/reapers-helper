@@ -1,0 +1,17 @@
+# Build artifacts
+/build/bin/
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+*.app
+*.test
+*.out
+coverage.txt
+
+# Local env & OS junk
+.env
+.env.*
+.DS_Store
+Thumbs.db

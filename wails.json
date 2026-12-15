@@ -1,0 +1,19 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "reapers-helper",
+  "outputfilename": "reapers-helper",
+  "frontend:install": "",
+  "frontend:build": "",
+  "frontend:dev:watcher": "",
+  "frontend:dev:serverUrl": "",
+  "author": {
+    "name": "Reapers Helper Contributors"
+  },
+  "info": {
+    "companyName": "Reapers Arsenal",
+    "productName": "Reapers Helper",
+    "productVersion": "0.1.0",
+    "copyright": "Copyright (c) 2026 Reapers Helper Contributors",
+    "comments": "Lightweight EVE Frontier GhostProtocol helper for Reapers Arsenal"
+  }
+}

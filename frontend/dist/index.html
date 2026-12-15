@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reapers Helper</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>REAPERS HELPER</h1>
+      <span id="origin-label" class="mono muted">https://arsenal.reapers.win</span>
+    </div>
+    <div class="auth-actions">
+      <button id="btn-login" class="btn btn-primary" type="button">Log In</button>
+      <button id="btn-logout" class="btn btn-secondary" type="button" hidden>Log Out</button>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="card" aria-labelledby="heading-status">
+      <div class="card-head">
+        <h2 id="heading-status">Connection &amp; Identity</h2>
+        <span id="api-badge" class="badge badge-off">Disconnected</span>
+      </div>
+
+      <div id="auth-error" class="alert alert-error" hidden></div>
+      <div id="mismatch-warning" class="alert alert-warn" hidden>
+        Local EVE Frontier character differs from your Reapers Arsenal submission character. Submissions will be attributed to your connected Reapers Arsenal character.
+      </div>
+
+      <dl class="kv">
+        <dt>Connected Wallet</dt>
+        <dd id="wallet-value" class="mono muted">Not signed in</dd>
+
+        <dt>Submission Character</dt>
+        <dd id="submission-char-value" class="mono muted">—</dd>
+
+        <dt>EVE Frontier Client</dt>
+        <dd id="client-status-value" class="mono muted">Idle (exefile.exe not detected)</dd>
+
+        <dt>GhostProtocol (observe)</dt>
+        <dd class="inline-row">
+          <select id="game-char-select" aria-label="Local EVE Frontier Character" disabled></select>
+          <button id="btn-pair" class="btn btn-secondary btn-sm" type="button" hidden>Pair (observe)</button>
+        </dd>
+      </dl>
+    </section>
+
+    <section class="card" aria-labelledby="heading-sync">
+      <div class="card-head">
+        <h2 id="heading-sync">Background Sync</h2>
+        <div class="btn-group">
+          <button id="btn-pause" class="btn btn-secondary btn-sm" type="button">Pause</button>
+          <button id="btn-sync-now" class="btn btn-secondary btn-sm" type="button">Sync Now</button>
+        </div>
+      </div>
+
+      <p id="sync-message" class="status-line">Idle</p>
+      <div id="sync-error" class="alert alert-error" hidden></div>
+      <div id="killmail-note" class="alert alert-info" hidden></div>
+
+      <dl class="kv kv-compact">
+        <dt>Active World</dt>
+        <dd id="world-value" class="mono muted">—</dd>
+        <dt>Current System</dt>
+        <dd id="system-value" class="mono muted">—</dd>
+        <dt>Last Sync</dt>
+        <dd id="last-sync-value" class="mono muted">—</dd>
+      </dl>
+
+      <div class="counters">
+        <div class="counter"><span id="cnt-systems" class="mono">0</span><small>Systems</small></div>
+        <div class="counter"><span id="cnt-surveys" class="mono">0</span><small>Surveys</small></div>
+        <div class="counter"><span id="cnt-gates" class="mono">0</span><small>Gates</small></div>
+        <div class="counter"><span id="cnt-kills" class="mono">0</span><small>Killmails</small></div>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="heading-fit">
+      <div class="card-head">
+        <h2 id="heading-fit">Submit Current Fit</h2>
+        <span class="mono muted small">Read-only export</span>
+      </div>
+      <form id="fit-form" class="form">
+        <div class="form-row">
+          <label>
+            <span>Fit Name</span>
+            <input id="fit-name" type="text" maxlength="80" placeholder="Optional (defaults to ship name)">
+          </label>
+          <label>
+            <span>Template Override</span>
+            <select id="fit-template">
+              <option value="">Auto-detect</option>
+              <option value="2">2 — Respawn</option>
+              <option value="16">16 — Reiver</option>
+              <option value="38">38 — Utility Root 02</option>
+              <option value="39">39 — Utility Root 02 (Variant)</option>
+            </select>
+          </label>
+        </div>
+        <label>
+          <span>Notes</span>
+          <input id="fit-notes" type="text" maxlength="500" placeholder="Optional fitting notes">
+        </label>
+        <div class="btn-group">
+          <button id="btn-inspect-fit" class="btn btn-secondary" type="button">Inspect Ship Fit</button>
+          <button id="btn-submit-fit" class="btn btn-primary" type="submit">Submit Current Fit</button>
+        </div>
+        <div id="fit-feedback" class="alert" hidden></div>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="heading-sitrep">
+      <div class="card-head">
+        <h2 id="heading-sitrep">Submit Intel SITREP</h2>
+        <span id="sitrep-system-pill" class="mono muted small">System: none</span>
+      </div>
+      <form id="sitrep-form" class="form">
+        <label>
+          <span>Observed Fact *</span>
+          <textarea id="sitrep-fact" rows="3" maxlength="2000" required placeholder="What was observed in space?"></textarea>
+        </label>
+        <div class="form-row">
+          <label>
+            <span>Subject Character (optional)</span>
+            <input id="sitrep-subject" type="text" maxlength="120" placeholder="Pilot or corp name">
+          </label>
+          <label>
+            <span>Assembly ID (optional)</span>
+            <input id="sitrep-assembly" type="text" maxlength="66" placeholder="0x...">
+          </label>
+        </div>
+        <div class="form-row">
+          <label>
+            <span>Observed At (UTC)</span>
+            <input id="sitrep-time" type="datetime-local">
+          </label>
+          <label>
+            <span>Evidence Note (optional)</span>
+            <input id="sitrep-evidence" type="text" maxlength="500" placeholder="e.g. D-scan / visual">
+          </label>
+        </div>
+        <div class="btn-group">
+          <button id="btn-submit-sitrep" class="btn btn-primary" type="submit">Submit SITREP</button>
+        </div>
+        <div id="sitrep-feedback" class="alert" hidden></div>
+      </form>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

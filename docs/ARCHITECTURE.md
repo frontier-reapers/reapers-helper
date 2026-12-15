@@ -1,0 +1,43 @@
+# Architecture & Security Model
+
+## Component Overview
+
+```text
++---------------------------------------------------------------+
+|  Reapers Helper (Wails v2 Native OS WebView Desktop App)      |
+|                                                               |
+|  frontend/dist/ (embedded static HTML/CSS/JS, zero CDN deps)  |
+|       |  Wails Go<->JS bindings + state:updated events        |
+|  app.go (App controller)                                      |
+|   ├── internal/config      Env validation (HTTPS / loopback)  |
+|   ├── internal/keychain    OS Keychain (go-keyring)           |
+|   ├── internal/oauth       OAuth 2.1 + PKCE S256 + DCR        |
+|   ├── internal/arsenal     Reapers Arsenal Member API client  |
+|   ├── internal/procwatch   Native exefile.exe process check   |
+|   ├── internal/ghost       Read-only GhostProtocol CLI client |
+|   ├── internal/fitting     Live ship -> v2 fitting mapper     |
+|   ├── internal/killmail    Kill report -> Carbon converter    |
+|   └── internal/syncer      Client-gated background syncer     |
++---------------------------------------------------------------+
+```
+
+## Resource & Rate-Limit Design
+
+1. **Client-gated polling**: `internal/procwatch` inspects OS processes directly (`/proc` on Linux, `CreateToolhelp32Snapshot` on Windows, bounded `ps` on macOS). When `exefile.exe` is not running, `ghostprotocol` is never spawned.
+2. **Low-frequency sync + deduplication**: When `exefile.exe` is running and paired, `internal/syncer` polls every 45s (configurable, minimum 15s), caches known world systems/connections per world ID, and sends deterministic `Idempotency-Key` headers on writes.
+3. **Serialized refresh rotation**: `internal/oauth.Manager` holds a mutex across access-token expiry checks and `refresh_token` rotation so concurrent requests never replay a rotated refresh token.
+
+## Data Flow & Privacy Boundaries
+
+- **GhostProtocol scope**: Pairing requests `--scopes observe` only. No ship flight, combat, cargo, build, or wallet commands are issued.
+- **Secrets**: OAuth access tokens, refresh tokens, and client registration metadata are stored solely in the host OS keychain (`service="reapers-helper"`, keyed by origin).
+- **Character attribution**: Reapers Arsenal enforces character identity server-side from the OAuth grant. If the user selects a different local EVE Frontier client character than their Reapers Arsenal OAuth character, the GUI displays an explicit mismatch warning.
+- **No SITREP viewer**: Per scope, Reapers Helper only provides a basic form to submit SITREPs (`POST /api/intel/sitreps`) and never fetches or renders SITREP feeds.
+
+## Deferred Features
+
+The following capabilities are intentionally deferred and do not block core operation:
+
+1. **Pushing fittings into the EVE Frontier client**: Requires write GhostProtocol scopes (`ship`, `build`, `cargo`) and live client verification.
+2. **Automatic placement mapping for hulls without GhostProtocol template/cell fields**: `POST /api/fittings` validates Cycle 8 v2 assembly templates (`2`, `16`, `38`, `39`) with interior grid cells and exterior mount points. When `list_sections` / `list_modules` omit template IDs or placement coordinates, Reapers Helper reports the exact gap rather than submitting invalid payloads.
+3. **Unrecognized `list_kill_reports` response schemas**: `internal/killmail` accepts either direct Carbon `raw_text` or structured kill-report fields. Entries missing required fields (or client-side `list_kill_reports` caching caveats) are skipped cleanly with a status note and do not interrupt map syncing.

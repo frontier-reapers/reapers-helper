@@ -1,0 +1,417 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"github.com/Scetrov/reapers-helper/internal/arsenal"
+	"github.com/Scetrov/reapers-helper/internal/config"
+	"github.com/Scetrov/reapers-helper/internal/fitting"
+	"github.com/Scetrov/reapers-helper/internal/ghost"
+	"github.com/Scetrov/reapers-helper/internal/keychain"
+	"github.com/Scetrov/reapers-helper/internal/oauth"
+	"github.com/Scetrov/reapers-helper/internal/procwatch"
+	"github.com/Scetrov/reapers-helper/internal/syncer"
+)
+
+// AppState is the complete snapshot pushed to the Wails WebView UI.
+type AppState struct {
+	Origin            string                    `json:"origin"`
+	Connected         bool                      `json:"connected"`
+	AuthBusy          bool                      `json:"authBusy"`
+	AuthError         string                    `json:"authError,omitempty"`
+	Account           *arsenal.AccountCharacter `json:"account,omitempty"`
+	GrantedScopes     []string                  `json:"grantedScopes,omitempty"`
+	CharacterMismatch bool                      `json:"characterMismatch"`
+	Sync              syncer.Status             `json:"sync"`
+}
+
+// SitrepFormInput is submitted by the basic SITREP submission form.
+type SitrepFormInput struct {
+	LocationSystemID string `json:"locationSystemId"`
+	SubjectName      string `json:"subjectName"`
+	AssemblyID       string `json:"assemblyId"`
+	ObservedFact     string `json:"observedFact"`
+	ObservedAtISO    string `json:"observedAtIso"`
+	EvidenceNote     string `json:"evidenceNote"`
+}
+
+// FitSubmitInput is submitted by the Submit Current Fit panel.
+type FitSubmitInput struct {
+	Name             string `json:"name"`
+	Notes            string `json:"notes"`
+	AssemblyOverride string `json:"assemblyOverride"`
+}
+
+// App is bound to the Wails v2 frontend.
+type App struct {
+	cfg      config.Config
+	oauthMgr *oauth.Manager
+	api      *arsenal.Client
+	ghost    *ghost.Client
+	sync     *syncer.Syncer
+
+	mu        sync.Mutex
+	ctx       context.Context
+	loopStop  context.CancelFunc
+	connected bool
+	authBusy  bool
+	authError string
+	account   *arsenal.AccountCharacter
+	emitFn    func(event string, data any)
+}
+
+// NewApp wires up production dependencies for the desktop GUI.
+func NewApp(cfg config.Config) *App {
+	store := keychain.NewOSStore()
+	oauthMgr := oauth.NewManager(oauth.Options{
+		Origin: cfg.Origin,
+		Store:  store,
+	})
+	apiClient := arsenal.NewClient(cfg.Origin, oauthMgr, nil)
+	cli := ghost.ResolveCLI(cfg.GhostCLI, cfg.Server)
+	ghostClient := ghost.NewClient(cli, cfg.ProgramName, cfg.GhostScopes, ghost.ExecRunner{})
+	return newAppWithDeps(cfg, oauthMgr, apiClient, ghostClient, procwatch.NewOSChecker())
+}
+
+func newAppWithDeps(
+	cfg config.Config,
+	oauthMgr *oauth.Manager,
+	apiClient *arsenal.Client,
+	ghostClient *ghost.Client,
+	proc procwatch.Checker,
+) *App {
+	a := &App{
+		cfg:      cfg,
+		oauthMgr: oauthMgr,
+		api:      apiClient,
+		ghost:    ghostClient,
+	}
+	a.sync = syncer.New(syncer.Options{
+		ProcChecker:         proc,
+		Ghost:               ghostClient,
+		Arsenal:             apiClient,
+		Scopes:              oauthMgr,
+		PollInterval:        cfg.PollInterval,
+		ClientCheckInterval: cfg.ClientCheckInterval,
+		OnStatus: func(_ syncer.Status) {
+			a.emitState()
+		},
+	})
+	return a
+}
+
+// startup is called by Wails when the application starts.
+func (a *App) startup(ctx context.Context) {
+	a.mu.Lock()
+	a.ctx = ctx
+	if a.emitFn == nil {
+		a.emitFn = func(event string, data any) {
+			runtime.EventsEmit(ctx, event, data)
+		}
+	}
+	loopCtx, cancel := context.WithCancel(ctx)
+	a.loopStop = cancel
+	a.mu.Unlock()
+
+	go a.restoreSession(loopCtx)
+	go a.sync.Run(loopCtx)
+}
+
+// shutdown is called by Wails before the application exits.
+func (a *App) shutdown(_ context.Context) {
+	a.mu.Lock()
+	cancel := a.loopStop
+	a.loopStop = nil
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *App) restoreSession(ctx context.Context) {
+	if _, err := a.oauthMgr.Load(); err != nil {
+		a.emitState()
+		return
+	}
+	acct, err := a.api.GetAccountCharacter(ctx)
+	if err != nil {
+		a.mu.Lock()
+		a.connected = false
+		a.account = nil
+		if !errors.Is(err, oauth.ErrNotAuthenticated) {
+			a.authError = "Session expired or unreachable — please log in again."
+		}
+		a.mu.Unlock()
+		a.sync.SetAuthenticated(false, "")
+		a.emitState()
+		return
+	}
+	a.mu.Lock()
+	a.connected = true
+	a.account = acct
+	a.authError = ""
+	a.mu.Unlock()
+	a.sync.SetAuthenticated(true, acct.Name)
+	a.emitState()
+}
+
+// GetState returns the current application connection, identity, and sync status.
+func (a *App) GetState() AppState {
+	syncSt := a.sync.Status()
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	var acctCopy *arsenal.AccountCharacter
+	if a.account != nil {
+		cp := *a.account
+		acctCopy = &cp
+	}
+	mismatch := acctCopy != nil && syncSt.SelectedCharacter != "" &&
+		!strings.EqualFold(acctCopy.Name, syncSt.SelectedCharacter)
+
+	return AppState{
+		Origin:            a.cfg.Origin,
+		Connected:         a.connected,
+		AuthBusy:          a.authBusy,
+		AuthError:         a.authError,
+		Account:           acctCopy,
+		GrantedScopes:     a.oauthMgr.GrantedScopes(),
+		CharacterMismatch: mismatch,
+		Sync:              syncSt,
+	}
+}
+
+func (a *App) emitState() {
+	a.mu.Lock()
+	fn := a.emitFn
+	a.mu.Unlock()
+	if fn != nil {
+		fn("state:updated", a.GetState())
+	}
+}
+
+// Login starts the OAuth 2.1 PKCE browser sign-in flow and loads the connected character.
+func (a *App) Login() (AppState, error) {
+	a.mu.Lock()
+	if a.authBusy {
+		a.mu.Unlock()
+		return a.GetState(), errors.New("login already in progress")
+	}
+	a.authBusy = true
+	a.authError = ""
+	baseCtx := a.ctx
+	a.mu.Unlock()
+	a.emitState()
+
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, 3*time.Minute)
+	defer cancel()
+
+	_, err := a.oauthMgr.Login(ctx)
+	if err != nil {
+		a.mu.Lock()
+		a.authBusy = false
+		a.authError = err.Error()
+		a.mu.Unlock()
+		a.emitState()
+		return a.GetState(), err
+	}
+
+	acct, err := a.api.GetAccountCharacter(ctx)
+	if err != nil {
+		a.mu.Lock()
+		a.authBusy = false
+		a.connected = false
+		a.account = nil
+		a.authError = "Login succeeded but failed to load character: " + err.Error()
+		a.mu.Unlock()
+		a.emitState()
+		return a.GetState(), err
+	}
+
+	a.mu.Lock()
+	a.authBusy = false
+	a.connected = true
+	a.account = acct
+	a.authError = ""
+	a.mu.Unlock()
+
+	a.sync.SetAuthenticated(true, acct.Name)
+	a.emitState()
+	return a.GetState(), nil
+}
+
+// Logout revokes the OAuth grant and clears all secrets from the OS keychain.
+func (a *App) Logout() (AppState, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	err := a.oauthMgr.Logout(ctx)
+
+	a.mu.Lock()
+	a.connected = false
+	a.account = nil
+	a.authBusy = false
+	if err != nil {
+		a.authError = "Logged out locally (server revoke warning: " + err.Error() + ")"
+	} else {
+		a.authError = ""
+	}
+	a.mu.Unlock()
+
+	a.sync.SetAuthenticated(false, "")
+	a.emitState()
+	return a.GetState(), err
+}
+
+// PairGhostProtocol triggers read-only (`observe`) pairing with the selected local character.
+func (a *App) PairGhostProtocol(character string) (AppState, error) {
+	charName := strings.TrimSpace(character)
+	if charName == "" {
+		charName = a.sync.Status().SelectedCharacter
+	}
+	if charName == "" {
+		return a.GetState(), errors.New("no running EVE Frontier character detected")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+	defer cancel()
+
+	if err := a.ghost.Pair(ctx, charName); err != nil {
+		return a.GetState(), err
+	}
+	a.sync.SyncOnce(ctx)
+	a.emitState()
+	return a.GetState(), nil
+}
+
+// SelectGameCharacter selects which running EVE Frontier client character to read from.
+func (a *App) SelectGameCharacter(name string) AppState {
+	a.sync.SelectCharacter(name)
+	return a.GetState()
+}
+
+// SetSyncPaused pauses or resumes background syncing.
+func (a *App) SetSyncPaused(paused bool) AppState {
+	a.sync.SetPaused(paused)
+	return a.GetState()
+}
+
+// SyncNow triggers an immediate background check and sync pass.
+func (a *App) SyncNow() AppState {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	a.sync.SyncOnce(ctx)
+	a.emitState()
+	return a.GetState()
+}
+
+// InspectCurrentFit reads the active ship's sections and modules from GhostProtocol
+// and previews whether it maps onto Reapers Arsenal's v2 fitting schema.
+func (a *App) InspectCurrentFit(input FitSubmitInput) (fitting.Inspection, error) {
+	st := a.sync.Status()
+	if !st.ClientRunning {
+		return fitting.Inspection{}, errors.New("EVE Frontier client is not running")
+	}
+	if st.SelectedCharacter == "" || !st.SelectedPaired {
+		return fitting.Inspection{}, errors.New("pair GhostProtocol (observe scope) with an active character first")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	snap, err := a.ghost.GetShipSnapshot(ctx, st.SelectedCharacter)
+	if err != nil {
+		return fitting.Inspection{}, err
+	}
+	return fitting.BuildFromSnapshot(snap, input.Name, input.Notes, input.AssemblyOverride), nil
+}
+
+// SubmitCurrentFit reads the current ship fit from GhostProtocol and submits it to POST /api/fittings.
+func (a *App) SubmitCurrentFit(input FitSubmitInput) (*arsenal.SavedFittingSummary, error) {
+	if !a.oauthMgr.HasScope("fittings:write") {
+		return nil, errors.New("missing fittings:write OAuth scope — log out and log in again after PR #138 is deployed")
+	}
+	insp, err := a.InspectCurrentFit(input)
+	if err != nil {
+		return nil, err
+	}
+	if !insp.CanSubmit || insp.Payload == nil {
+		return nil, errors.New(insp.DeferredReason)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return a.api.CreateFitting(ctx, *insp.Payload)
+}
+
+// SubmitSitrep submits a new intel SITREP via POST /api/intel/sitreps (submission only; no viewing UI).
+func (a *App) SubmitSitrep(input SitrepFormInput) (*arsenal.SitrepReceipt, error) {
+	if !a.oauthMgr.HasScope("intel:write") {
+		return nil, errors.New("missing intel:write OAuth scope — log out and log in again after PR #138 is deployed")
+	}
+	fact := strings.TrimSpace(input.ObservedFact)
+	if fact == "" {
+		return nil, errors.New("observed fact is required")
+	}
+
+	observedAt := time.Now().UTC().UnixMilli()
+	if raw := strings.TrimSpace(input.ObservedAtISO); raw != "" {
+		parsed, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			// Accept datetime-local format (YYYY-MM-DDTHH:MM) treated as UTC.
+			parsed, err = time.Parse("2006-01-02T15:04", raw)
+			if err != nil {
+				return nil, fmt.Errorf("invalid observed time: %w", err)
+			}
+		}
+		observedAt = parsed.UTC().UnixMilli()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	worlds, err := a.api.GetWorlds(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("resolve active world: %w", err)
+	}
+	if worlds.ActiveWorldID == "" {
+		return nil, errors.New("reapers-arsenal has no active world")
+	}
+
+	req := arsenal.SitrepSubmitRequest{
+		ObservedFact: fact,
+		ObservedAt:   observedAt,
+	}
+	if loc := strings.TrimSpace(input.LocationSystemID); loc != "" {
+		req.LocationSystemID = &loc
+	}
+	if subj := strings.TrimSpace(input.SubjectName); subj != "" {
+		req.SubjectName = &subj
+	}
+	if asm := strings.TrimSpace(input.AssemblyID); asm != "" {
+		req.AssemblyID = &asm
+	}
+	if note := strings.TrimSpace(input.EvidenceNote); note != "" {
+		req.EvidenceNote = &note
+	}
+
+	fence := arsenal.WorldFence{WorldID: worlds.ActiveWorldID, Version: worlds.Version}
+	idem := randomIdemKey("sitrep")
+	return a.api.SubmitSitrep(ctx, fence, req, idem)
+}
+
+func randomIdemKey(prefix string) string {
+	b := make([]byte, 12)
+	_, _ = rand.Read(b)
+	return prefix + "-" + hex.EncodeToString(b)
+}

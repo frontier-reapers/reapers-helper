@@ -1,0 +1,77 @@
+package config
+
+import (
+	"testing"
+	"time"
+)
+
+func TestLoadFromDefaults(t *testing.T) {
+	cfg, err := LoadFrom(func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Origin != DefaultOrigin {
+		t.Fatalf("origin = %q, want %q", cfg.Origin, DefaultOrigin)
+	}
+	if cfg.GhostScopes != "observe" {
+		t.Fatalf("scopes = %q, want observe", cfg.GhostScopes)
+	}
+	if cfg.PollInterval != DefaultPollInterval {
+		t.Fatalf("poll = %v, want %v", cfg.PollInterval, DefaultPollInterval)
+	}
+}
+
+func TestValidateOrigin(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{"https://arsenal.reapers.win", "https://arsenal.reapers.win", false},
+		{"https://arsenal.reapers.win/", "https://arsenal.reapers.win", false},
+		{"http://127.0.0.1:5173", "http://127.0.0.1:5173", false},
+		{"http://localhost:8787", "http://localhost:8787", false},
+		{"http://[::1]:5173", "http://[::1]:5173", false},
+		{"http://arsenal.reapers.win", "", true},
+		{"https://arsenal.reapers.win/api", "", true},
+		{"https://user:pass@arsenal.reapers.win", "", true},
+		{"ftp://arsenal.reapers.win", "", true},
+		{"not-a-url", "", true},
+	}
+	for _, tc := range cases {
+		got, err := ValidateOrigin(tc.in)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("ValidateOrigin(%q) err=%v, wantErr=%v", tc.in, err, tc.wantErr)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("ValidateOrigin(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestLoadFromOverrides(t *testing.T) {
+	env := map[string]string{
+		EnvOrigin:             "http://127.0.0.1:5173",
+		EnvPollSeconds:        "5", // clamped to MinPollInterval
+		EnvClientCheckSeconds: "20",
+		EnvServer:             "Liminality",
+		EnvGhostCLI:           "/custom/ghostprotocol",
+	}
+	cfg, err := LoadFrom(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Origin != "http://127.0.0.1:5173" {
+		t.Fatalf("origin = %q", cfg.Origin)
+	}
+	if cfg.PollInterval != MinPollInterval {
+		t.Fatalf("poll = %v, want clamped %v", cfg.PollInterval, MinPollInterval)
+	}
+	if cfg.ClientCheckInterval != 20*time.Second {
+		t.Fatalf("clientCheck = %v, want 20s", cfg.ClientCheckInterval)
+	}
+	if cfg.Server != "liminality" || cfg.GhostCLI != "/custom/ghostprotocol" {
+		t.Fatalf("unexpected server/cli: %+v", cfg)
+	}
+}

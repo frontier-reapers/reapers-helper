@@ -1,0 +1,608 @@
+// Package ghost resolves and communicates with the EVE Frontier GhostProtocol CLI
+// using minimal read-only ("observe") scopes.
+package ghost
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// CommandRunner abstracts subprocess execution so tests never contact ghostprotocol.exe.
+type CommandRunner interface {
+	Run(ctx context.Context, name string, args []string, stdin []byte) (stdout, stderr []byte, err error)
+}
+
+// ExecRunner invokes local binaries via os/exec.
+type ExecRunner struct{}
+
+// Run executes the target binary with optional stdin bytes.
+func (ExecRunner) Run(ctx context.Context, name string, args []string, stdin []byte) ([]byte, []byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	return stdout.Bytes(), stderr.Bytes(), err
+}
+
+// ResolvedCLI describes the located GhostProtocol CLI binary and server.
+type ResolvedCLI struct {
+	Path     string `json:"path"`
+	Server   string `json:"server"`
+	Exists   bool   `json:"exists"`
+	Explicit bool   `json:"explicit"`
+	UseWine  bool   `json:"useWine"`
+}
+
+// GameClient describes an open EVE Frontier client returned by `ghostprotocol list`.
+type GameClient struct {
+	CharacterID   string   `json:"characterId"`
+	CharacterName string   `json:"characterName"`
+	Paired        bool     `json:"paired"`
+	Programs      []string `json:"programs,omitempty"`
+}
+
+// KnownSystem represents a system returned by `list_known_systems`.
+type KnownSystem struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Region        string   `json:"region,omitempty"`
+	DistanceLY    *float64 `json:"distanceLy,omitempty"`
+	StargateJumps *int     `json:"stargateJumps,omitempty"`
+	Via           []string `json:"via,omitempty"`
+}
+
+// KnownSystemsResult captures the current system and reachable star-map systems.
+type KnownSystemsResult struct {
+	Here    KnownSystem   `json:"here"`
+	Systems []KnownSystem `json:"systems"`
+}
+
+// SystemMapData holds telemetry from `get_system_map`.
+type SystemMapData struct {
+	SolarSystemID    string   `json:"solarSystemId"`
+	SolarSystemName  string   `json:"solarSystemName"`
+	CrudeUmbra       *float64 `json:"crudeUmbra,omitempty"`
+	InfestationIndex *int     `json:"infestationIndex,omitempty"`
+	ResourceLabel    string   `json:"resourceLabel,omitempty"`
+}
+
+// SystemMapInfo holds star metadata parsed from `get_map_info`.
+type SystemMapInfo struct {
+	SpectralClass string `json:"spectralClass,omitempty"`
+	PlanetCount   *int   `json:"planetCount,omitempty"`
+	MoonCount     *int   `json:"moonCount,omitempty"`
+	BeltCount     *int   `json:"beltCount,omitempty"`
+}
+
+// ShipSnapshot captures the read-only ship, section, and module responses from GhostProtocol.
+type ShipSnapshot struct {
+	ShipState map[string]any `json:"shipState"`
+	Sections  map[string]any `json:"sections"`
+	Modules   map[string]any `json:"modules"`
+}
+
+// Client wraps read-only GhostProtocol CLI invocations.
+type Client struct {
+	cli     ResolvedCLI
+	program string
+	scopes  string
+	runner  CommandRunner
+}
+
+// NewClient constructs a GhostProtocol CLI client.
+func NewClient(cli ResolvedCLI, program, scopes string, runner CommandRunner) *Client {
+	if program == "" {
+		program = "reapers-helper"
+	}
+	if scopes == "" {
+		scopes = "observe"
+	}
+	if runner == nil {
+		runner = ExecRunner{}
+	}
+	return &Client{
+		cli:     cli,
+		program: program,
+		scopes:  scopes,
+		runner:  runner,
+	}
+}
+
+// CLI returns the resolved binary metadata.
+func (c *Client) CLI() ResolvedCLI { return c.cli }
+
+// ResolveCLI locates ghostprotocol/armyofone/swarm across Windows, macOS, and Linux/Wine.
+func ResolveCLI(explicitPath, server string) ResolvedCLI {
+	home, _ := os.UserHomeDir()
+	return ResolveCLIWith(runtime.GOOS, explicitPath, server, home, os.Getenv("WINEPREFIX"), func(p string) bool {
+		st, err := os.Stat(p)
+		return err == nil && !st.IsDir()
+	}, exec.LookPath)
+}
+
+// ResolveCLIWith resolves the CLI using injected platform probes (for deterministic tests).
+func ResolveCLIWith(
+	goos, explicitPath, server, home, winePrefix string,
+	exists func(string) bool,
+	lookPath func(string) (string, error),
+) ResolvedCLI {
+	srv := strings.ToLower(strings.TrimSpace(server))
+	if srv == "" {
+		srv = "stillness"
+	}
+	if ep := strings.TrimSpace(explicitPath); ep != "" {
+		return ResolvedCLI{
+			Path:     ep,
+			Server:   inferServer(ep, srv),
+			Exists:   exists(ep),
+			Explicit: true,
+			UseWine:  needsWine(goos, ep),
+		}
+	}
+
+	servers := []string{srv}
+	if srv == "stillness" {
+		servers = append(servers, "liminality")
+	} else if srv == "liminality" {
+		servers = append(servers, "stillness")
+	}
+
+	type candidate struct {
+		path   string
+		server string
+	}
+	var candidates []candidate
+	switch goos {
+	case "windows":
+		for _, s := range servers {
+			for _, bin := range []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"} {
+				candidates = append(candidates, candidate{`C:\CCP\EVE Frontier\` + s + `\bin64\` + bin, s})
+			}
+		}
+	case "darwin":
+		for _, s := range servers {
+			for _, bin := range []string{"ghostprotocol", "armyofone", "swarm"} {
+				candidates = append(candidates, candidate{filepath.Join(home, "Library", "Application Support", "EVE Frontier", s, "bin64", bin), s})
+			}
+		}
+		for _, bin := range []string{"ghostprotocol", "armyofone", "swarm"} {
+			candidates = append(candidates, candidate{"/Applications/EVE Frontier.app/Contents/Resources/bin64/" + bin, srv})
+		}
+	default:
+		if wp := strings.TrimSpace(winePrefix); wp != "" {
+			for _, s := range servers {
+				for _, bin := range []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"} {
+					candidates = append(candidates, candidate{filepath.Join(wp, "drive_c", "CCP", "EVE Frontier", s, "bin64", bin), s})
+				}
+			}
+		}
+		for _, s := range servers {
+			for _, bin := range []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"} {
+				candidates = append(candidates, candidate{"/mnt/c/CCP/EVE Frontier/" + s + "/bin64/" + bin, s})
+			}
+		}
+	}
+
+	for _, cand := range candidates {
+		if exists(cand.path) {
+			return ResolvedCLI{
+				Path:    cand.path,
+				Server:  cand.server,
+				Exists:  true,
+				UseWine: needsWine(goos, cand.path),
+			}
+		}
+	}
+	if lookPath != nil {
+		for _, bin := range []string{"ghostprotocol", "armyofone", "swarm"} {
+			if p, err := lookPath(bin); err == nil && strings.TrimSpace(p) != "" {
+				return ResolvedCLI{
+					Path:    p,
+					Server:  inferServer(p, srv),
+					Exists:  true,
+					UseWine: needsWine(goos, p),
+				}
+			}
+		}
+	}
+	fallback := "ghostprotocol"
+	if len(candidates) > 0 {
+		fallback = candidates[0].path
+	}
+	return ResolvedCLI{Path: fallback, Server: srv, Exists: false, UseWine: needsWine(goos, fallback)}
+}
+
+func needsWine(goos, path string) bool {
+	if goos != "linux" {
+		return false
+	}
+	lower := strings.ToLower(path)
+	return strings.HasSuffix(lower, ".exe") && !strings.HasPrefix(lower, "/mnt/")
+}
+
+func inferServer(path, fallback string) string {
+	lower := strings.ToLower(strings.ReplaceAll(path, `\`, "/"))
+	for _, seg := range strings.Split(lower, "/") {
+		if seg == "stillness" || seg == "liminality" {
+			return seg
+		}
+	}
+	return fallback
+}
+
+func (c *Client) execCLI(ctx context.Context, args []string, stdin []byte) ([]byte, error) {
+	if !c.cli.Exists {
+		return nil, fmt.Errorf("GhostProtocol CLI not found at %s", c.cli.Path)
+	}
+	bin := c.cli.Path
+	runArgs := args
+	if c.cli.UseWine {
+		bin = "wine"
+		runArgs = append([]string{c.cli.Path}, args...)
+	}
+	stdout, stderr, err := c.runner.Run(ctx, bin, runArgs, stdin)
+	if err != nil {
+		msg := strings.TrimSpace(string(stderr))
+		if msg == "" {
+			msg = strings.TrimSpace(string(stdout))
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("ghostprotocol %v failed: %s", args, msg)
+	}
+	return bytes.TrimSpace(bytes.TrimPrefix(stdout, []byte("\ufeff"))), nil
+}
+
+// ListClients runs `ghostprotocol list` and parses running EVE Frontier clients.
+func (c *Client) ListClients(ctx context.Context) ([]GameClient, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	raw, err := c.execCLI(ctx, []string{"list"}, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var rows []map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&rows); err != nil {
+		return nil, fmt.Errorf("decode ghostprotocol list: %w", err)
+	}
+
+	clients := make([]GameClient, 0, len(rows))
+	for _, row := range rows {
+		name := stringVal(row["character_name"])
+		if name == "" {
+			name = stringVal(row["character"])
+		}
+		id := stringVal(row["character_id"])
+		if name == "" && id == "" {
+			continue
+		}
+		progs := extractPrograms(row["paired_programs"], row["programs"])
+		paired := false
+		for _, p := range progs {
+			if strings.EqualFold(p, c.program) {
+				paired = true
+				break
+			}
+		}
+		if b, ok := row["paired"].(bool); ok && b && len(progs) == 0 {
+			paired = true
+		}
+		clients = append(clients, GameClient{
+			CharacterID:   id,
+			CharacterName: name,
+			Paired:        paired,
+			Programs:      progs,
+		})
+	}
+	return clients, nil
+}
+
+// Pair runs `ghostprotocol --character <CHAR> pair --program <NAME> --scopes observe`.
+// Note: waits up to 70 seconds for the user to approve the in-game popup.
+func (c *Client) Pair(ctx context.Context, character string) error {
+	if strings.TrimSpace(character) == "" {
+		return errors.New("character name is required for pairing")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 70*time.Second)
+	defer cancel()
+
+	args := []string{
+		"--character", character,
+		"pair",
+		"--program", c.program,
+		"--scopes", c.scopes,
+	}
+	_, err := c.execCLI(ctx, args, nil)
+	return err
+}
+
+// Call invokes a read-only GhostProtocol command via `call-json`.
+func (c *Client) Call(ctx context.Context, character, command string, arguments map[string]any) (map[string]any, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	if arguments == nil {
+		arguments = map[string]any{}
+	}
+	payload, err := json.Marshal(map[string]any{
+		"command":   command,
+		"arguments": arguments,
+	})
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"--character", character, "--program", c.program, "call-json"}
+	raw, err := c.execCLI(ctx, args, payload)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return map[string]any{}, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var out map[string]any
+	if err := dec.Decode(&out); err != nil {
+		return nil, fmt.Errorf("decode %s response: %w", command, err)
+	}
+	if okVal, hasOK := out["ok"].(bool); hasOK && !okVal {
+		reason := stringVal(out["error"])
+		if reason == "" {
+			reason = stringVal(out["message"])
+		}
+		if reason == "" {
+			reason = "command refused"
+		}
+		return nil, fmt.Errorf("ghostprotocol %s: %s", command, reason)
+	}
+	if res, ok := out["result"].(map[string]any); ok {
+		return res, nil
+	}
+	return out, nil
+}
+
+// ListKnownSystems calls `list_known_systems(limit=25)`.
+func (c *Client) ListKnownSystems(ctx context.Context, character string) (*KnownSystemsResult, error) {
+	raw, err := c.Call(ctx, character, "list_known_systems", map[string]any{"limit": 25})
+	if err != nil {
+		return nil, err
+	}
+	hereMap, _ := raw["here"].(map[string]any)
+	here := parseKnownSystem(hereMap)
+	var systems []KnownSystem
+	if list, ok := raw["systems"].([]any); ok {
+		for _, item := range list {
+			if m, ok := item.(map[string]any); ok {
+				sys := parseKnownSystem(m)
+				if sys.ID != "" && sys.Name != "" {
+					systems = append(systems, sys)
+				}
+			}
+		}
+	}
+	return &KnownSystemsResult{Here: here, Systems: systems}, nil
+}
+
+// GetSystemMap calls `get_system_map(solar_system_id)`.
+func (c *Client) GetSystemMap(ctx context.Context, character string, solarSystemID string) (*SystemMapData, error) {
+	args := map[string]any{}
+	if idNum, err := strconv.ParseInt(solarSystemID, 10, 64); err == nil {
+		args["solar_system_id"] = idNum
+	}
+	raw, err := c.Call(ctx, character, "get_system_map", args)
+	if err != nil {
+		return nil, err
+	}
+	out := &SystemMapData{
+		SolarSystemID:   stringVal(raw["solar_system_id"]),
+		SolarSystemName: stringVal(raw["solar_system_name"]),
+		ResourceLabel:   stringVal(raw["resource_label"]),
+	}
+	if out.SolarSystemID == "" {
+		out.SolarSystemID = solarSystemID
+	}
+	if v, ok := floatPtr(raw["crude_umbra"]); ok {
+		out.CrudeUmbra = v
+	}
+	if v, ok := intPtr(raw["infestation_index"]); ok {
+		out.InfestationIndex = v
+	}
+	return out, nil
+}
+
+// GetMapInfo calls `get_map_info(system)` and parses Spectral Class, Planets, Moons, Asteroid Belts.
+func (c *Client) GetMapInfo(ctx context.Context, character, solarSystemID string) (*SystemMapInfo, error) {
+	raw, err := c.Call(ctx, character, "get_map_info", map[string]any{"system": solarSystemID})
+	if err != nil {
+		return nil, err
+	}
+	info := &SystemMapInfo{}
+	if body, ok := raw["body"].([]any); ok {
+		for _, entry := range body {
+			m, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			caption := strings.TrimSpace(stringVal(m["caption"]))
+			textVal := strings.TrimSpace(stringVal(m["text"]))
+			switch caption {
+			case "Spectral Class":
+				info.SpectralClass = parseSpectralLetter(textVal)
+			case "Planets":
+				info.PlanetCount = parseCommaInt(textVal)
+			case "Moons":
+				info.MoonCount = parseCommaInt(textVal)
+			case "Asteroid Belts":
+				info.BeltCount = parseCommaInt(textVal)
+			}
+		}
+	}
+	return info, nil
+}
+
+// GetShipSnapshot reads get_ship_state, list_sections, and list_modules.
+func (c *Client) GetShipSnapshot(ctx context.Context, character string) (*ShipSnapshot, error) {
+	state, err := c.Call(ctx, character, "get_ship_state", nil)
+	if err != nil {
+		return nil, err
+	}
+	sections, err := c.Call(ctx, character, "list_sections", nil)
+	if err != nil {
+		return nil, err
+	}
+	modules, err := c.Call(ctx, character, "list_modules", nil)
+	if err != nil {
+		return nil, err
+	}
+	return &ShipSnapshot{ShipState: state, Sections: sections, Modules: modules}, nil
+}
+
+// ListKillReports reads `list_kill_reports` for the given kind ("kills" or "losses").
+func (c *Client) ListKillReports(ctx context.Context, character, kind string) (map[string]any, error) {
+	return c.Call(ctx, character, "list_kill_reports", map[string]any{"kind": kind})
+}
+
+func parseKnownSystem(m map[string]any) KnownSystem {
+	if m == nil {
+		return KnownSystem{}
+	}
+	sys := KnownSystem{
+		ID:     stringVal(m["id"]),
+		Name:   stringVal(m["name"]),
+		Region: stringVal(m["region"]),
+	}
+	if v, ok := floatPtr(m["distance_ly"]); ok {
+		sys.DistanceLY = v
+	}
+	if v, ok := intPtr(m["stargate_jumps"]); ok {
+		sys.StargateJumps = v
+	}
+	if via, ok := m["via"].([]any); ok {
+		for _, item := range via {
+			if s := stringVal(item); s != "" {
+				sys.Via = append(sys.Via, s)
+			}
+		}
+	}
+	return sys
+}
+
+func extractPrograms(fields ...any) []string {
+	var out []string
+	for _, f := range fields {
+		list, ok := f.([]any)
+		if !ok {
+			continue
+		}
+		for _, item := range list {
+			switch v := item.(type) {
+			case string:
+				if strings.TrimSpace(v) != "" {
+					out = append(out, strings.TrimSpace(v))
+				}
+			case map[string]any:
+				if n := stringVal(v["program"]); n != "" {
+					out = append(out, n)
+				} else if n := stringVal(v["name"]); n != "" {
+					out = append(out, n)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func stringVal(v any) string {
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x)
+	case json.Number:
+		return x.String()
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	default:
+		return ""
+	}
+}
+
+func floatPtr(v any) (*float64, bool) {
+	switch x := v.(type) {
+	case json.Number:
+		f, err := x.Float64()
+		if err == nil {
+			return &f, true
+		}
+	case float64:
+		return &x, true
+	case int:
+		f := float64(x)
+		return &f, true
+	}
+	return nil, false
+}
+
+func intPtr(v any) (*int, bool) {
+	switch x := v.(type) {
+	case json.Number:
+		if i, err := x.Int64(); err == nil {
+			n := int(i)
+			return &n, true
+		}
+	case float64:
+		n := int(x)
+		return &n, true
+	case int:
+		return &x, true
+	}
+	return nil, false
+}
+
+func parseCommaInt(raw string) *int {
+	cleaned := strings.ReplaceAll(strings.TrimSpace(raw), ",", "")
+	if cleaned == "" {
+		return nil
+	}
+	n, err := strconv.Atoi(cleaned)
+	if err != nil {
+		return nil
+	}
+	return &n
+}
+
+func parseSpectralLetter(raw string) string {
+	trimmed := strings.ToUpper(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return ""
+	}
+	switch trimmed[0] {
+	case 'O', 'B', 'A', 'F', 'G', 'K', 'M':
+		return trimmed[:1]
+	default:
+		return ""
+	}
+}

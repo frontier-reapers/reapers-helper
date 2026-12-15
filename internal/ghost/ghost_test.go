@@ -1,0 +1,91 @@
+package ghost
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+type fakeRunner struct {
+	fn func(name string, args []string, stdin []byte) ([]byte, []byte, error)
+}
+
+func (f fakeRunner) Run(_ context.Context, name string, args []string, stdin []byte) ([]byte, []byte, error) {
+	return f.fn(name, args, stdin)
+}
+
+func TestResolveCLIWithPlatforms(t *testing.T) {
+	win := ResolveCLIWith("windows", "", "stillness", `C:\Users\me`, "", func(p string) bool {
+		return strings.HasSuffix(strings.ToLower(p), `stillness\bin64\ghostprotocol.exe`)
+	}, nil)
+	if !win.Exists || win.Server != "stillness" || win.UseWine {
+		t.Fatalf("unexpected windows resolution: %+v", win)
+	}
+
+	lin := ResolveCLIWith("linux", "", "stillness", "/home/me", "/home/me/.wine", func(p string) bool {
+		return strings.Contains(p, ".wine/drive_c/CCP/EVE Frontier/stillness/bin64/ghostprotocol.exe")
+	}, nil)
+	if !lin.Exists || !lin.UseWine {
+		t.Fatalf("unexpected linux wine resolution: %+v", lin)
+	}
+}
+
+func TestListClientsPairAndTelemetry(t *testing.T) {
+	var pairArgs []string
+	runner := fakeRunner{fn: func(name string, args []string, stdin []byte) ([]byte, []byte, error) {
+		if len(args) == 1 && args[0] == "list" {
+			return []byte(`[{"character_id":"1001","character_name":"Reaper One","paired_programs":["reapers-helper"]}]`), nil, nil
+		}
+		for _, a := range args {
+			if a == "pair" {
+				pairArgs = append([]string{}, args...)
+				return []byte(`{"ok":true}`), nil, nil
+			}
+		}
+		var req struct {
+			Command   string         `json:"command"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		_ = json.Unmarshal(stdin, &req)
+		switch req.Command {
+		case "list_known_systems":
+			return []byte(`{"here":{"id":30000001,"name":"SYS|001","region":"Region A"},"systems":[{"id":30000002,"name":"SYS|002","region":"Region A","stargate_jumps":1}]}`), nil, nil
+		case "get_system_map":
+			return []byte(`{"solar_system_id":30000001,"solar_system_name":"SYS|001","crude_umbra":2.5,"infestation_index":1}`), nil, nil
+		case "get_map_info":
+			return []byte(`{"body":[{"caption":"Spectral Class","text":"G2V"},{"caption":"Planets","text":"6"},{"caption":"Asteroid Belts","text":"12"}]}`), nil, nil
+		default:
+			return []byte(`{}`), nil, nil
+		}
+	}}
+
+	c := NewClient(ResolvedCLI{Path: "/mock/ghostprotocol", Exists: true}, "reapers-helper", "observe", runner)
+	ctx := context.Background()
+
+	clients, err := c.ListClients(ctx)
+	if err != nil || len(clients) != 1 || !clients[0].Paired || clients[0].CharacterName != "Reaper One" {
+		t.Fatalf("ListClients = (%+v, %v)", clients, err)
+	}
+
+	if err := c.Pair(ctx, "Reaper One"); err != nil {
+		t.Fatalf("Pair: %v", err)
+	}
+	joined := strings.Join(pairArgs, " ")
+	if !strings.Contains(joined, "--scopes observe") || !strings.Contains(joined, "--program reapers-helper") {
+		t.Fatalf("unexpected pair args: %q", joined)
+	}
+
+	known, err := c.ListKnownSystems(ctx, "Reaper One")
+	if err != nil || known.Here.Name != "SYS|001" || len(known.Systems) != 1 {
+		t.Fatalf("ListKnownSystems = (%+v, %v)", known, err)
+	}
+	smap, err := c.GetSystemMap(ctx, "Reaper One", "30000001")
+	if err != nil || smap.CrudeUmbra == nil || *smap.CrudeUmbra != 2.5 || smap.InfestationIndex == nil || *smap.InfestationIndex != 1 {
+		t.Fatalf("GetSystemMap = (%+v, %v)", smap, err)
+	}
+	info, err := c.GetMapInfo(ctx, "Reaper One", "30000001")
+	if err != nil || info.SpectralClass != "G" || info.PlanetCount == nil || *info.PlanetCount != 6 {
+		t.Fatalf("GetMapInfo = (%+v, %v)", info, err)
+	}
+}
