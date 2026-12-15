@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Scetrov/reapers-helper/internal/arsenal"
-	"github.com/Scetrov/reapers-helper/internal/ghost"
+	"github.com/frontier-reapers/reapers-helper/internal/arsenal"
+	"github.com/frontier-reapers/reapers-helper/internal/ghost"
 )
 
 type fakeProc struct{ running bool }

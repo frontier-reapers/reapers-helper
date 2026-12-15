@@ -23,7 +23,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Scetrov/reapers-helper/internal/keychain"
+	"github.com/frontier-reapers/reapers-helper/internal/keychain"
 )
 
 // DefaultScopes are the delegated Member API scopes requested by Reapers Helper.

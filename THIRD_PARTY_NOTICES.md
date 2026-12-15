@@ -1,5 +1,11 @@
 # Third-Party Notices
 
+## EVE Frontier Static Game Data
+
+`internal/fitting/catalog.json` contains static ship part and module data gathered from the EVE Frontier Alpha Client. This data is subject to change dramatically across builds, is excluded from this repository's MIT License, and all copyright is reserved to Fenris Creations.
+
+## Three.js
+
 `frontend/dist/fitting-preview.bundle.js` bundles `three` (Three.js) and its `OrbitControls` addon under the MIT License:
 
 > The MIT License

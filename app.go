@@ -13,14 +13,14 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
-	"github.com/Scetrov/reapers-helper/internal/arsenal"
-	"github.com/Scetrov/reapers-helper/internal/config"
-	"github.com/Scetrov/reapers-helper/internal/fitting"
-	"github.com/Scetrov/reapers-helper/internal/ghost"
-	"github.com/Scetrov/reapers-helper/internal/keychain"
-	"github.com/Scetrov/reapers-helper/internal/oauth"
-	"github.com/Scetrov/reapers-helper/internal/procwatch"
-	"github.com/Scetrov/reapers-helper/internal/syncer"
+	"github.com/frontier-reapers/reapers-helper/internal/arsenal"
+	"github.com/frontier-reapers/reapers-helper/internal/config"
+	"github.com/frontier-reapers/reapers-helper/internal/fitting"
+	"github.com/frontier-reapers/reapers-helper/internal/ghost"
+	"github.com/frontier-reapers/reapers-helper/internal/keychain"
+	"github.com/frontier-reapers/reapers-helper/internal/oauth"
+	"github.com/frontier-reapers/reapers-helper/internal/procwatch"
+	"github.com/frontier-reapers/reapers-helper/internal/syncer"
 )
 
 // AppState is the complete snapshot pushed to the Wails WebView UI.
@@ -362,7 +362,7 @@ func (a *App) InspectCurrentFit(input FitSubmitInput) (fitting.Inspection, error
 // SubmitCurrentFit reads the current ship fit from GhostProtocol and submits it to POST /api/fittings.
 func (a *App) SubmitCurrentFit(input FitSubmitInput) (*arsenal.SavedFittingSummary, error) {
 	if !a.oauthMgr.HasScope("fittings:write") {
-		return nil, errors.New("missing fittings:write OAuth scope — log out and log in again after PR #138 is deployed")
+		return nil, errors.New("missing fittings:write OAuth scope — log out and log in again to grant it")
 	}
 	insp, err := a.InspectCurrentFit(input)
 	if err != nil {
@@ -384,7 +384,7 @@ func (a *App) SubmitCurrentFit(input FitSubmitInput) (*arsenal.SavedFittingSumma
 // SubmitSitrep submits a new intel SITREP via POST /api/intel/sitreps (submission only; no viewing UI).
 func (a *App) SubmitSitrep(input SitrepFormInput) (*arsenal.SitrepReceipt, error) {
 	if !a.oauthMgr.HasScope("intel:write") {
-		return nil, errors.New("missing intel:write OAuth scope — log out and log in again after PR #138 is deployed")
+		return nil, errors.New("missing intel:write OAuth scope — log out and log in again to grant it")
 	}
 	fact := strings.TrimSpace(input.ObservedFact)
 	if fact == "" {

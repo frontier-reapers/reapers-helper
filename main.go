@@ -10,8 +10,8 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/linux"
 	"github.com/wailsapp/wails/v2/pkg/options/mac"
 
-	"github.com/Scetrov/reapers-helper/internal/applog"
-	"github.com/Scetrov/reapers-helper/internal/config"
+	"github.com/frontier-reapers/reapers-helper/internal/applog"
+	"github.com/frontier-reapers/reapers-helper/internal/config"
 )
 
 //go:embed all:frontend/dist

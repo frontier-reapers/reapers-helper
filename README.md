@@ -35,7 +35,7 @@ Built with **Go** and **Wails v2** (native OS WebView: WebView2 on Windows, WKWe
 
 ### Prerequisites
 
-- **Go 1.24+**
+- **Go 1.26+**
 - **Wails v2** (`go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.2`) — or `go build` directly with OS WebView headers:
   - **Windows**: WebView2 runtime (pre-installed on Windows 10/11)
   - **macOS**: Xcode Command Line Tools (WKWebView)
@@ -53,6 +53,10 @@ go build -tags "desktop,production,webkit2_41" -ldflags "-s -w" -o dist/reapers-
 # Or build via Wails CLI
 wails build
 ```
+
+### Prebuilt Releases
+
+Prebuilt Windows, macOS, and Linux binaries on GitHub Releases are currently unsigned, so Windows SmartScreen or macOS Gatekeeper may prompt on first launch. Verify downloads using the attached `SHA256SUMS.txt` or per-artifact `.sha256` checksum files.
 
 ## Deferred Features
 

@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Scetrov/reapers-helper/internal/arsenal"
-	"github.com/Scetrov/reapers-helper/internal/config"
-	"github.com/Scetrov/reapers-helper/internal/ghost"
-	"github.com/Scetrov/reapers-helper/internal/keychain"
-	"github.com/Scetrov/reapers-helper/internal/oauth"
+	"github.com/frontier-reapers/reapers-helper/internal/arsenal"
+	"github.com/frontier-reapers/reapers-helper/internal/config"
+	"github.com/frontier-reapers/reapers-helper/internal/ghost"
+	"github.com/frontier-reapers/reapers-helper/internal/keychain"
+	"github.com/frontier-reapers/reapers-helper/internal/oauth"
 )
 
 type stubProc bool

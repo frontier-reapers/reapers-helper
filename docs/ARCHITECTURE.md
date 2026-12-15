@@ -15,7 +15,7 @@
 |   ├── internal/arsenal     Reapers Arsenal Member API client  |
 |   ├── internal/procwatch   Native exefile.exe process check   |
 |   ├── internal/ghost       Read-only GhostProtocol CLI client |
-|   ├── internal/fitting     Live ship -> v2 fitting mapper     |
+|   ├── internal/fitting     Live ship -> v3 fitting mapper     |
 |   ├── internal/killmail    Kill report -> Carbon converter    |
 |   └── internal/syncer      Client-gated background syncer     |
 +---------------------------------------------------------------+

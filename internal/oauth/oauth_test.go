@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Scetrov/reapers-helper/internal/keychain"
+	"github.com/frontier-reapers/reapers-helper/internal/keychain"
 )
 
 func TestOAuthLoginRefreshLogout(t *testing.T) {

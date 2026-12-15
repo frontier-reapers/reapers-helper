@@ -13,4 +13,4 @@ Only the latest release on `main` receives security fixes.
 
 ## Reporting a Vulnerability
 
-Please do not open public GitHub issues for security vulnerabilities. Report vulnerabilities privately via GitHub Security Advisories on `Scetrov/reapers-helper`, including reproduction steps and impact.
+Please do not open public GitHub issues for security vulnerabilities. Report vulnerabilities privately via GitHub Security Advisories on `frontier-reapers/reapers-helper`, including reproduction steps and impact.

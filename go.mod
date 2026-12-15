@@ -1,4 +1,4 @@
-module github.com/Scetrov/reapers-helper
+module github.com/frontier-reapers/reapers-helper
 
 go 1.26.0
 

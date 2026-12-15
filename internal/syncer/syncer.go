@@ -15,10 +15,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Scetrov/reapers-helper/internal/arsenal"
-	"github.com/Scetrov/reapers-helper/internal/ghost"
-	"github.com/Scetrov/reapers-helper/internal/killmail"
-	"github.com/Scetrov/reapers-helper/internal/procwatch"
+	"github.com/frontier-reapers/reapers-helper/internal/arsenal"
+	"github.com/frontier-reapers/reapers-helper/internal/ghost"
+	"github.com/frontier-reapers/reapers-helper/internal/killmail"
+	"github.com/frontier-reapers/reapers-helper/internal/procwatch"
 )
 
 // GhostSource abstracts the GhostProtocol read-only operations needed by Syncer.
