@@ -3,6 +3,8 @@
 package singleinstance
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -20,23 +22,40 @@ func Acquire(appID string, onFocus func()) (*Lock, error) {
 	return acquireInDir(defaultDir(appID), appID, onFocus)
 }
 
-func defaultDir(appID string) string {
+func shortDirKey(appID string) string {
 	id := sanitizeID(appID)
-	sub := fmt.Sprintf("%s-%d", id, os.Getuid())
+	if len(id) <= 16 {
+		return id
+	}
+	sum := sha256.Sum256([]byte(id))
+	return id[:8] + "-" + hex.EncodeToString(sum[:6])
+}
+
+func defaultDir(appID string) string {
+	sub := fmt.Sprintf("%s-%d", shortDirKey(appID), os.Getuid())
+	var bases []string
 	if xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdg != "" {
 		if st, err := os.Stat(xdg); err == nil && st.IsDir() {
-			return filepath.Join(xdg, sub)
+			bases = append(bases, xdg)
 		}
 	}
-	return filepath.Join(os.TempDir(), sub)
+	bases = append(bases, os.TempDir(), "/tmp")
+	for _, base := range bases {
+		cand := filepath.Join(base, sub)
+		// macOS limits sockaddr_un.sun_path to 104 bytes (103 + NUL).
+		if len(filepath.Join(cand, "i.sock")) < 100 {
+			return cand
+		}
+	}
+	return filepath.Join("/tmp", sub)
 }
 
 func acquireInDir(dir, _ string, onFocus func()) (*Lock, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create single-instance dir: %w", err)
 	}
-	lockPath := filepath.Join(dir, "instance.lock")
-	sockPath := filepath.Join(dir, "instance.sock")
+	lockPath := filepath.Join(dir, "i.lock")
+	sockPath := filepath.Join(dir, "i.sock")
 
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {

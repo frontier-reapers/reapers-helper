@@ -113,3 +113,20 @@ func TestConcurrentAcquireAllowsOnlyOnePrimary(t *testing.T) {
 		t.Fatalf("wins=%d alreadyCount=%d, want 1 and %d", len(wins), alreadyCount, workers-1)
 	}
 }
+
+func TestAcquireWithLongAppID(t *testing.T) {
+	longID := fmt.Sprintf("%s-very-long-application-identifier-exceeding-unix-sun-path-limits-across-platforms-%d", uniqueTestAppID(t), time.Now().UnixNano())
+	if len(longID) <= 80 {
+		t.Fatalf("expected longID > 80 chars, got %d", len(longID))
+	}
+
+	lock, err := Acquire(longID, nil)
+	if err != nil {
+		t.Fatalf("Acquire with long appID failed: %v", err)
+	}
+	defer func() { _ = lock.Close() }()
+
+	if second, err := Acquire(longID, nil); !errors.Is(err, ErrAlreadyRunning) || second != nil {
+		t.Fatalf("duplicate Acquire with long appID = (%v, %v), want (nil, ErrAlreadyRunning)", second, err)
+	}
+}
