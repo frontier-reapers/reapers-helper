@@ -78,6 +78,7 @@ type App struct {
 	loopStop         context.CancelFunc
 	sigStop          func()
 	iconCleanup      func()
+	releaseLockFn    func()
 	trayHandle       *tray.Handle
 	trayActive       bool
 	quitting         bool
@@ -243,6 +244,7 @@ func (a *App) startup(ctx context.Context) {
 	}
 	if a.showWindowFn == nil {
 		a.showWindowFn = func() {
+			runtime.Show(ctx)
 			runtime.WindowUnminimise(ctx)
 			runtime.WindowShow(ctx)
 			focusMainWindow()
@@ -321,6 +323,12 @@ func (a *App) beforeClose(_ context.Context) bool {
 	return false
 }
 
+func (a *App) setReleaseLockFn(fn func()) {
+	a.mu.Lock()
+	a.releaseLockFn = fn
+	a.mu.Unlock()
+}
+
 // ShowWindow restores and focuses the main Reapers Helper window.
 func (a *App) ShowWindow() {
 	a.mu.Lock()
@@ -381,6 +389,8 @@ func (a *App) shutdown(_ context.Context) {
 	a.sigStop = nil
 	iconCleanup := a.iconCleanup
 	a.iconCleanup = nil
+	releaseLock := a.releaseLockFn
+	a.releaseLockFn = nil
 	trayHandle := a.trayHandle
 	a.trayHandle = nil
 	a.trayActive = false
@@ -396,6 +406,9 @@ func (a *App) shutdown(_ context.Context) {
 	}
 	if iconCleanup != nil {
 		iconCleanup()
+	}
+	if releaseLock != nil {
+		releaseLock()
 	}
 }
 
@@ -556,6 +569,9 @@ func (a *App) Logout() (AppState, error) {
 
 // PairGhostProtocol triggers read-only (`observe`) pairing with the selected local character.
 func (a *App) PairGhostProtocol(character string) (AppState, error) {
+	if a.sync.Status().CircuitOpen {
+		return a.GetState(), errors.New("GhostProtocol circuit breaker is open after repeated failures — click Re-arm to retry")
+	}
 	charName := strings.TrimSpace(character)
 	if charName == "" {
 		charName = a.sync.Status().SelectedCharacter
@@ -589,10 +605,19 @@ func (a *App) SetSyncPaused(paused bool) AppState {
 
 // SyncNow triggers an immediate background check and sync pass.
 func (a *App) SyncNow() AppState {
+	if a.sync.Status().CircuitOpen {
+		return a.GetState()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	a.sync.SyncOnce(ctx)
 	a.emitState()
+	return a.GetState()
+}
+
+// RearmSync resets the GhostProtocol/sync circuit breaker and triggers an immediate retry.
+func (a *App) RearmSync() AppState {
+	a.sync.Rearm()
 	return a.GetState()
 }
 
@@ -720,6 +745,9 @@ func (a *App) GetFittingCatalog() string {
 // and previews whether it maps onto Reapers Arsenal's composite v3 fitting schema.
 func (a *App) InspectCurrentFit(input FitSubmitInput) (fitting.Inspection, error) {
 	st := a.sync.Status()
+	if st.CircuitOpen {
+		return fitting.Inspection{}, errors.New("GhostProtocol circuit breaker is open after repeated failures — click Re-arm to retry")
+	}
 	if !st.ClientRunning {
 		return fitting.Inspection{}, errors.New("EVE Frontier client is not running")
 	}

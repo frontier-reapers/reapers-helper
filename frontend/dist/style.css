@@ -100,6 +100,31 @@ body {
   margin: 12px 16px 0;
 }
 
+.circuit-banner[hidden] {
+  display: none;
+}
+
+.circuit-banner {
+  margin: 12px 16px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.circuit-banner-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.circuit-banner-detail {
+  font-size: 11px;
+  color: var(--ivory);
+  word-break: break-word;
+}
+
 .grid {
   display: grid;
   grid-template-columns: 1fr;
@@ -489,6 +514,11 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   .topbar {
     flex-wrap: wrap;
     padding: 10px 12px;
+  }
+
+  .circuit-banner {
+    margin: 10px 12px 0;
+    flex-wrap: wrap;
   }
 
   .grid {

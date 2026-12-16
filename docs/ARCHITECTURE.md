@@ -10,6 +10,7 @@
 |       |  Wails Go<->JS bindings + state:updated events        |
 |  app.go (App controller)                                      |
 |   ├── internal/config      Env validation (HTTPS / loopback)  |
+|   ├── internal/singleinstance Single-instance lock & focus IPC  |
 |   ├── internal/keychain    OS Keychain (go-keyring)           |
 |   ├── internal/oauth       OAuth 2.1 + PKCE S256 + DCR        |
 |   ├── internal/arsenal     Reapers Arsenal Member API client  |
@@ -28,7 +29,9 @@
 1. **Client-gated polling**: `internal/procwatch` inspects OS processes directly (`/proc` on Linux, `CreateToolhelp32Snapshot` on Windows, bounded `ps` on macOS). When `exefile.exe` is not running, `ghostprotocol` is never spawned.
 2. **Low-frequency sync + deduplication**: When `exefile.exe` is running and paired, `internal/syncer` polls every 45s (configurable, minimum 15s), caches known world systems/connections per world ID, and sends deterministic `Idempotency-Key` headers on writes.
 3. **Serialized refresh rotation**: `internal/oauth.Manager` holds a mutex across access-token expiry checks and `refresh_token` rotation so concurrent requests never replay a rotated refresh token.
-4. **Rate-limited, verified self-updates**: `internal/updater` persists the last GitHub Releases check timestamp (`updater-state.json` under the user config directory) so checks happen at most once every 4 hours even across restarts, uses conditional `ETag` headers, skips drafts/prereleases, restricts download and redirect hosts to GitHub origins over HTTPS, verifies the downloaded binary against the release `.sha256` / `SHA256SUMS.txt` checksum before staging/replacing the executable, and performs a clean PID-monitored relaunch (cleaning up `.old` backups on Windows startup).
+4. **Single-instance enforcement & serialized CLI execution**: `internal/singleinstance` acquires a per-user OS lock (`Local\` mutex + user-scoped named pipe on Windows; `flock` + Unix domain socket on Linux/macOS) before starting Wails or background sync. Secondary launches signal the primary instance to restore/focus its window and exit cleanly. Within the active instance, `internal/ghost.Client` serializes `ghostprotocol` subprocess invocations.
+5. **Exponential backoff & circuit breaker**: `internal/syncer.Syncer` applies exponential backoff (`5s → 10s → 20s → 40s`, capped at `60s`) on consecutive GhostProtocol or sync failures and trips an open circuit breaker after 5 consecutive failures, halting further `ghostprotocol` calls until the user clicks **Re-arm** in the UI.
+6. **Rate-limited, verified self-updates**: `internal/updater` persists the last GitHub Releases check timestamp (`updater-state.json` under the user config directory) so checks happen at most once every 4 hours even across restarts, uses conditional `ETag` headers, skips drafts/prereleases, restricts download and redirect hosts to GitHub origins over HTTPS, verifies the downloaded binary against the release `.sha256` / `SHA256SUMS.txt` checksum before staging/replacing the executable, and performs a clean PID-monitored relaunch (cleaning up `.old` backups on Windows startup).
 
 ## Data Flow & Privacy Boundaries
 

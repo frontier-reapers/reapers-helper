@@ -11,3 +11,5 @@
 - Local `preferences.json` persistence (under the OS user config directory) with a cross-platform **Browse…** file picker in the UI for custom GhostProtocol executable locations.
 - Submit Current Fit workflow supporting arbitrary composite multi-section Cycle 8 hulls (`schemaVersion: 3`), lossless GhostProtocol interior/exterior/port/link telemetry, and an on-demand Three.js 3D Preview modal.
 - Basic Intel SITREP submission form (submission-only, pre-linked to current solar system).
+- Single-instance enforcement across Windows, macOS, and Linux (focusing and restoring the existing window when a secondary launch is attempted, then exiting cleanly).
+- Serialized GhostProtocol CLI execution with exponential backoff, automatic retry, and an open circuit breaker after repeated failures—complete with a prominent UI error banner and **Re-arm** button.

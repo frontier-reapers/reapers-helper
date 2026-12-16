@@ -180,6 +180,21 @@
     }
 
     const sync = state.sync || {};
+    const circuitOpen = !!sync.circuitOpen;
+    const circuitBanner = el("circuit-banner");
+    if (circuitBanner) {
+      circuitBanner.hidden = !circuitOpen;
+      const detailEl = el("circuit-banner-detail");
+      if (detailEl) {
+        if (circuitOpen) {
+          const countLabel = `${sync.consecutiveFailures || 0}/${sync.maxFailures || 5} consecutive failures`;
+          const errDetail = sync.circuitError || sync.lastError || "";
+          detailEl.textContent = errDetail ? `${countLabel}: ${errDetail}` : countLabel;
+        } else {
+          detailEl.textContent = "";
+        }
+      }
+    }
     const clientEl = el("client-status-value");
     if (sync.clientRunning) {
       clientEl.textContent = sync.cliExists
@@ -249,6 +264,7 @@
 
     const btnPair = el("btn-pair");
     btnPair.hidden = !(sync.clientRunning && sync.selectedCharacter && !sync.selectedPaired);
+    btnPair.disabled = circuitOpen;
 
     el("sync-message").textContent = sync.syncing
       ? (sync.lastSyncMessage || "Syncing with Reapers Arsenal…")
@@ -256,8 +272,12 @@
     setAlert(el("sync-error"), sync.lastError || "", "error");
     setAlert(el("killmail-note"), sync.killmailNote || "", "info");
 
+    const btnRearm = el("btn-rearm");
+    if (btnRearm) btnRearm.hidden = !circuitOpen;
     el("btn-pause").textContent = sync.paused ? "Resume" : "Pause";
-    el("btn-sync-now").disabled = !!sync.syncing;
+    const btnSyncNow = el("btn-sync-now");
+    btnSyncNow.disabled = !!(sync.syncing || circuitOpen);
+    btnSyncNow.title = circuitOpen ? "Circuit breaker open — click Re-arm to retry" : "";
 
     const worldEl = el("world-value");
     const worldLabel = sync.activeWorldName || sync.activeWorldId;
@@ -280,7 +300,7 @@
       : "System: none";
 
     const canSubmit = state.connected;
-    const fitReady = sync.clientRunning && sync.selectedPaired;
+    const fitReady = sync.clientRunning && sync.selectedPaired && !circuitOpen;
     el("btn-submit-sitrep").disabled = !canSubmit;
     el("btn-submit-fit").disabled = !(canSubmit && fitReady);
     el("btn-inspect-fit").disabled = !fitReady;
@@ -389,6 +409,28 @@
       const st = await api().SyncNow();
       render(st);
     });
+
+    const handleRearm = async () => {
+      const btnCard = el("btn-rearm");
+      const btnBanner = el("btn-rearm-banner");
+      if (btnCard) btnCard.disabled = true;
+      if (btnBanner) btnBanner.disabled = true;
+      try {
+        const st = await api().RearmSync();
+        render(st);
+      } catch (err) {
+        setAlert(el("sync-error"), "Failed to re-arm sync: " + err, "error");
+      } finally {
+        if (btnCard) btnCard.disabled = false;
+        if (btnBanner) btnBanner.disabled = false;
+      }
+    };
+    if (el("btn-rearm")) {
+      el("btn-rearm").addEventListener("click", handleRearm);
+    }
+    if (el("btn-rearm-banner")) {
+      el("btn-rearm-banner").addEventListener("click", handleRearm);
+    }
 
     el("btn-inspect-fit").addEventListener("click", async () => {
       setAlert(el("fit-feedback"), "Inspecting ship telemetry…", "info");

@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -363,5 +365,80 @@ func TestAppChooseAndResetGhostCLI(t *testing.T) {
 	afterReset := config.LoadPreferences(prefsPath)
 	if afterReset.GhostCLI != "" || afterReset.DetectedGhostCLI != "" {
 		t.Fatalf("expected preferences cleared on reset, got %+v", afterReset)
+	}
+}
+
+type failingListRunner struct {
+	fail      bool
+	listCalls int
+	otherCall int
+}
+
+func (r *failingListRunner) Run(_ context.Context, _ string, args []string, stdin []byte) ([]byte, []byte, error) {
+	if len(args) == 1 && args[0] == "list" {
+		r.listCalls++
+		if r.fail {
+			return nil, []byte("fatal startup crash"), errors.New("exit status 1")
+		}
+		return []byte(`[{"character_id":"c1","character_name":"Reaper One","paired_programs":["reapers-helper"]}]`), nil, nil
+	}
+	r.otherCall++
+	return (stubRunner{}).Run(context.Background(), "", args, stdin)
+}
+
+func TestAppCircuitBreakerBlocksGhostCallsAndRearmRecovers(t *testing.T) {
+	store := keychain.NewMemoryStore()
+	cfg := config.Config{
+		Origin:              "https://arsenal.reapers.win",
+		ProgramName:         "reapers-helper",
+		GhostScopes:         "observe",
+		Server:              "stillness",
+		PollInterval:        30 * time.Second,
+		ClientCheckInterval: 10 * time.Second,
+	}
+	oauthMgr := oauth.NewManager(oauth.Options{Origin: cfg.Origin, Store: store})
+	apiClient := arsenal.NewClient(cfg.Origin, oauthMgr, nil)
+	runner := &failingListRunner{fail: true}
+	ghostClient := ghost.NewClient(ghost.ResolvedCLI{Path: "/mock/gp", Exists: true, Server: "stillness"}, "reapers-helper", "observe", runner)
+
+	app := newAppWithDeps(cfg, oauthMgr, apiClient, ghostClient, stubProc(true), nil)
+	app.emitFn = func(string, any) {}
+
+	for i := 0; i < 5; i++ {
+		app.SyncNow()
+	}
+	st := app.GetState()
+	if !st.Sync.CircuitOpen || st.Sync.ConsecutiveFailures != 5 {
+		t.Fatalf("expected circuit open after 5 failures, got %+v", st.Sync)
+	}
+
+	callsAtTrip := runner.listCalls
+	// SyncNow, PairGhostProtocol, and InspectCurrentFit must be blocked without invoking GhostProtocol.
+	stAfterSync := app.SyncNow()
+	if !stAfterSync.Sync.CircuitOpen || runner.listCalls != callsAtTrip {
+		t.Fatalf("expected SyncNow blocked while circuit open, listCalls %d -> %d", callsAtTrip, runner.listCalls)
+	}
+	if _, err := app.PairGhostProtocol("Reaper One"); err == nil || !strings.Contains(err.Error(), "Re-arm") {
+		t.Fatalf("expected circuit open error from PairGhostProtocol, got %v", err)
+	}
+	if _, err := app.InspectCurrentFit(FitSubmitInput{}); err == nil || !strings.Contains(err.Error(), "Re-arm") {
+		t.Fatalf("expected circuit open error from InspectCurrentFit, got %v", err)
+	}
+	if runner.otherCall != 0 {
+		t.Fatalf("expected 0 GhostProtocol pair/inspect calls while circuit open, got %d", runner.otherCall)
+	}
+
+	// Fix runner and re-arm.
+	runner.fail = false
+	rearmed := app.RearmSync()
+	if rearmed.Sync.CircuitOpen || rearmed.Sync.ConsecutiveFailures != 0 {
+		t.Fatalf("expected RearmSync to clear circuit state, got %+v", rearmed.Sync)
+	}
+	afterRecover := app.SyncNow()
+	if afterRecover.Sync.CircuitOpen || !afterRecover.Sync.SelectedPaired || afterRecover.Sync.LastError != "" {
+		t.Fatalf("expected healthy sync after RearmSync, got %+v", afterRecover.Sync)
+	}
+	if _, err := app.InspectCurrentFit(FitSubmitInput{Name: "Scout One"}); err != nil {
+		t.Fatalf("expected InspectCurrentFit to succeed after RearmSync, got %v", err)
 	}
 }

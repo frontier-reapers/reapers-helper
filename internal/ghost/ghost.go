@@ -158,6 +158,7 @@ type Client struct {
 	runner          CommandRunner
 	wineProbe       func(targetPrefix string) WineRuntime
 	wineBinOverride string
+	execSem         chan struct{}
 }
 
 // NewClient constructs a GhostProtocol CLI client.
@@ -178,6 +179,7 @@ func NewClient(cli ResolvedCLI, program, scopes string, runner CommandRunner) *C
 		runner:          runner,
 		wineProbe:       detectRunningWineRuntime,
 		wineBinOverride: strings.TrimSpace(os.Getenv("REAPERS_HELPER_WINE")),
+		execSem:         make(chan struct{}, 1),
 	}
 }
 
@@ -543,6 +545,14 @@ func (c *Client) execCLI(ctx context.Context, args []string, stdin []byte) ([]by
 	cli := c.CLI()
 	if !cli.Exists {
 		return nil, fmt.Errorf("GhostProtocol CLI not found at %s", cli.Path)
+	}
+	if c.execSem != nil {
+		select {
+		case c.execSem <- struct{}{}:
+			defer func() { <-c.execSem }()
+		case <-ctx.Done():
+			return nil, fmt.Errorf("ghostprotocol %v cancelled: %w", args, ctx.Err())
+		}
 	}
 	bin := cli.Path
 	runArgs := args

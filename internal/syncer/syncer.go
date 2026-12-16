@@ -21,6 +21,21 @@ import (
 	"github.com/frontier-reapers/reapers-helper/internal/procwatch"
 )
 
+// Default failure-handling parameters for GhostProtocol / sync backoff and circuit breaking.
+const (
+	DefaultMaxConsecutiveFailures = 5
+	DefaultBackoffInitial         = 5 * time.Second
+	DefaultBackoffMax             = 60 * time.Second
+)
+
+type stepMode int
+
+const (
+	stepScheduled stepMode = iota
+	stepTriggered
+	stepManual
+)
+
 // GhostSource abstracts the GhostProtocol read-only operations needed by Syncer.
 type GhostSource interface {
 	CLI() ghost.ResolvedCLI
@@ -68,24 +83,33 @@ type Status struct {
 	LastSyncAt         string             `json:"lastSyncAt,omitempty"`
 	LastSyncMessage    string             `json:"lastSyncMessage,omitempty"`
 	LastError          string             `json:"lastError,omitempty"`
-	SystemsSynced      int                `json:"systemsSynced"`
-	SurveysSynced      int                `json:"surveysSynced"`
-	ConnectionsSynced  int                `json:"connectionsSynced"`
-	KillmailsSynced    int                `json:"killmailsSynced"`
-	KillmailNote       string             `json:"killmailNote,omitempty"`
+	SystemsSynced       int                `json:"systemsSynced"`
+	SurveysSynced       int                `json:"surveysSynced"`
+	ConnectionsSynced   int                `json:"connectionsSynced"`
+	KillmailsSynced     int                `json:"killmailsSynced"`
+	KillmailNote        string             `json:"killmailNote,omitempty"`
+	ConsecutiveFailures int                `json:"consecutiveFailures"`
+	MaxFailures         int                `json:"maxFailures"`
+	NextRetryAt         string             `json:"nextRetryAt,omitempty"`
+	BackoffSeconds      int                `json:"backoffSeconds,omitempty"`
+	CircuitOpen         bool               `json:"circuitOpen"`
+	CircuitError        string             `json:"circuitError,omitempty"`
 }
 
 // Options configures a Syncer.
 type Options struct {
-	ProcChecker         procwatch.Checker
-	Ghost               GhostSource
-	Arsenal             ArsenalTarget
-	Scopes              ScopeChecker
-	ResolveClientCLI    func(clientExePath string) (ghost.ResolvedCLI, bool)
-	PollInterval        time.Duration
-	ClientCheckInterval time.Duration
-	OnStatus            func(Status)
-	Now                 func() time.Time
+	ProcChecker            procwatch.Checker
+	Ghost                  GhostSource
+	Arsenal                ArsenalTarget
+	Scopes                 ScopeChecker
+	ResolveClientCLI       func(clientExePath string) (ghost.ResolvedCLI, bool)
+	PollInterval           time.Duration
+	ClientCheckInterval    time.Duration
+	MaxConsecutiveFailures int
+	BackoffInitial         time.Duration
+	BackoffMax             time.Duration
+	OnStatus               func(Status)
+	Now                    func() time.Time
 }
 
 // Syncer runs low-frequency background sync only while EVE Frontier (exefile.exe) is open.
@@ -97,6 +121,9 @@ type Syncer struct {
 	resolveClientCLI func(clientExePath string) (ghost.ResolvedCLI, bool)
 	pollInterval     time.Duration
 	checkInterval    time.Duration
+	maxFailures      int
+	backoffInitial   time.Duration
+	backoffMax       time.Duration
 	onStatus         func(Status)
 	now              func() time.Time
 
@@ -106,6 +133,7 @@ type Syncer struct {
 	authenticated     bool
 	preferredChar     string
 	lastSyncAttempt   time.Time
+	nextRetryAt       time.Time
 	knownSystemsBySid map[string]string // solar_system_id -> Reapers Arsenal system record id
 	knownSystemsByNm  map[string]string // system name -> Reapers Arsenal system record id
 	knownConns        map[string]bool
@@ -114,6 +142,7 @@ type Syncer struct {
 	submittedKills    map[string]bool
 	cachedWorldID     string
 	triggerCh         chan struct{}
+	retryCh           chan struct{}
 }
 
 // New constructs a Syncer.
@@ -125,6 +154,21 @@ func New(opts Options) *Syncer {
 	check := opts.ClientCheckInterval
 	if check <= 0 {
 		check = 15 * time.Second
+	}
+	maxFailures := opts.MaxConsecutiveFailures
+	if maxFailures <= 0 {
+		maxFailures = DefaultMaxConsecutiveFailures
+	}
+	backoffInitial := opts.BackoffInitial
+	if backoffInitial <= 0 {
+		backoffInitial = DefaultBackoffInitial
+	}
+	backoffMax := opts.BackoffMax
+	if backoffMax <= 0 {
+		backoffMax = DefaultBackoffMax
+	}
+	if backoffMax < backoffInitial {
+		backoffMax = backoffInitial
 	}
 	nowFn := opts.Now
 	if nowFn == nil {
@@ -139,6 +183,9 @@ func New(opts Options) *Syncer {
 		resolveClientCLI: opts.ResolveClientCLI,
 		pollInterval:     poll,
 		checkInterval:    check,
+		maxFailures:      maxFailures,
+		backoffInitial:   backoffInitial,
+		backoffMax:       backoffMax,
 		onStatus:         opts.OnStatus,
 		now:              nowFn,
 		status: Status{
@@ -146,6 +193,7 @@ func New(opts Options) *Syncer {
 			CLIExists:   cli.Exists,
 			CLIExplicit: cli.Explicit,
 			Server:      cli.Server,
+			MaxFailures: maxFailures,
 		},
 		knownSystemsBySid: make(map[string]string),
 		knownSystemsByNm:  make(map[string]string),
@@ -154,6 +202,7 @@ func New(opts Options) *Syncer {
 		surveyedNeighbors: make(map[string]bool),
 		submittedKills:    make(map[string]bool),
 		triggerCh:         make(chan struct{}, 1),
+		retryCh:           make(chan struct{}, 1),
 	}
 }
 
@@ -222,11 +271,33 @@ func (s *Syncer) SetPaused(paused bool) {
 // RefreshCLI updates the displayed CLI status (e.g. after user selection or reset) and triggers a check.
 func (s *Syncer) RefreshCLI(cli ghost.ResolvedCLI) {
 	s.mu.Lock()
+	prevPath := s.status.CLIPath
 	s.applyCLIStatusLocked(cli)
+	if cli.Exists && cli.Path != prevPath {
+		s.resetBackoffLocked()
+		s.status.LastError = ""
+		s.lastSyncAttempt = time.Time{}
+	}
 	st := s.copyStatusLocked()
 	s.mu.Unlock()
 	s.emit(st)
+	s.signalRetryUpdate()
 	s.TriggerNow()
+}
+
+// Rearm resets the circuit breaker and backoff state and immediately schedules a retry.
+func (s *Syncer) Rearm() Status {
+	s.mu.Lock()
+	s.resetBackoffLocked()
+	s.status.LastError = ""
+	s.lastSyncAttempt = time.Time{}
+	s.status.LastSyncMessage = "Re-armed — checking GhostProtocol…"
+	st := s.copyStatusLocked()
+	s.mu.Unlock()
+	s.emit(st)
+	s.signalRetryUpdate()
+	s.TriggerNow()
+	return st
 }
 
 func (s *Syncer) applyCLIStatusLocked(cli ghost.ResolvedCLI) {
@@ -236,6 +307,86 @@ func (s *Syncer) applyCLIStatusLocked(cli ghost.ResolvedCLI) {
 	s.status.Server = cli.Server
 	if cli.Exists && strings.Contains(s.status.LastError, "GhostProtocol CLI not found") {
 		s.status.LastError = ""
+	}
+}
+
+func (s *Syncer) resetBackoffLocked() {
+	s.status.CircuitOpen = false
+	s.status.CircuitError = ""
+	s.status.ConsecutiveFailures = 0
+	s.status.NextRetryAt = ""
+	s.status.BackoffSeconds = 0
+	s.nextRetryAt = time.Time{}
+}
+
+func (s *Syncer) recordSuccessLocked() {
+	s.resetBackoffLocked()
+	s.status.LastError = ""
+}
+
+func (s *Syncer) computeBackoff(failures int) time.Duration {
+	if failures <= 1 {
+		return s.backoffInitial
+	}
+	d := s.backoffInitial
+	for i := 1; i < failures; i++ {
+		if d >= s.backoffMax/2 {
+			return s.backoffMax
+		}
+		d *= 2
+	}
+	if d > s.backoffMax {
+		return s.backoffMax
+	}
+	return d
+}
+
+func formatRetryDuration(d time.Duration) string {
+	if d < time.Second {
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	}
+	secs := int((d + time.Second - 1) / time.Second)
+	return fmt.Sprintf("%ds", secs)
+}
+
+func (s *Syncer) recordFailureLocked(err error) {
+	msg := err.Error()
+	s.status.LastError = msg
+	s.status.Syncing = false
+	s.status.ConsecutiveFailures++
+	if s.status.ConsecutiveFailures >= s.maxFailures {
+		s.status.CircuitOpen = true
+		s.status.CircuitError = msg
+		s.status.NextRetryAt = ""
+		s.status.BackoffSeconds = 0
+		s.nextRetryAt = time.Time{}
+		s.status.LastSyncMessage = fmt.Sprintf(
+			"Circuit breaker open after %d consecutive failures — click Re-arm to retry",
+			s.status.ConsecutiveFailures,
+		)
+		return
+	}
+	delay := s.computeBackoff(s.status.ConsecutiveFailures)
+	retryAt := s.now().Add(delay)
+	s.nextRetryAt = retryAt
+	s.status.NextRetryAt = retryAt.UTC().Format(time.RFC3339)
+	secs := int((delay + time.Second - 1) / time.Second)
+	if secs < 1 && delay > 0 {
+		secs = 1
+	}
+	s.status.BackoffSeconds = secs
+	s.status.LastSyncMessage = fmt.Sprintf(
+		"Retrying in %s (failure %d/%d)…",
+		formatRetryDuration(delay),
+		s.status.ConsecutiveFailures,
+		s.maxFailures,
+	)
+}
+
+func (s *Syncer) signalRetryUpdate() {
+	select {
+	case s.retryCh <- struct{}{}:
+	default:
 	}
 }
 
@@ -249,33 +400,88 @@ func (s *Syncer) TriggerNow() {
 
 // Run executes the low-frequency background loop until ctx is cancelled.
 func (s *Syncer) Run(ctx context.Context) {
-	s.step(ctx, false)
+	s.step(ctx, stepScheduled)
 	ticker := time.NewTicker(s.checkInterval)
 	defer ticker.Stop()
 
+	var retryTimer *time.Timer
+	var retryC <-chan time.Time
+	armRetry := func() {
+		if retryTimer != nil {
+			if !retryTimer.Stop() {
+				select {
+				case <-retryTimer.C:
+				default:
+				}
+			}
+			retryTimer = nil
+			retryC = nil
+		}
+		s.mu.Lock()
+		circuitOpen := s.status.CircuitOpen
+		next := s.nextRetryAt
+		now := s.now()
+		s.mu.Unlock()
+		if circuitOpen || next.IsZero() {
+			return
+		}
+		wait := next.Sub(now)
+		if wait < 0 {
+			wait = 0
+		}
+		retryTimer = time.NewTimer(wait)
+		retryC = retryTimer.C
+	}
+	defer func() {
+		if retryTimer != nil {
+			retryTimer.Stop()
+		}
+	}()
+
+	armRetry()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-s.triggerCh:
-			s.step(ctx, true)
+			s.step(ctx, stepTriggered)
+			armRetry()
+		case <-retryC:
+			retryTimer = nil
+			retryC = nil
+			s.step(ctx, stepScheduled)
+			armRetry()
+		case <-s.retryCh:
+			armRetry()
 		case <-ticker.C:
-			s.step(ctx, false)
+			s.step(ctx, stepScheduled)
+			armRetry()
 		}
 	}
 }
 
 // SyncOnce runs a single client-detection and sync pass synchronously (used by GUI "Sync Now" and tests).
 func (s *Syncer) SyncOnce(ctx context.Context) Status {
-	s.step(ctx, true)
+	s.step(ctx, stepManual)
 	return s.Status()
 }
 
-func (s *Syncer) step(ctx context.Context, force bool) {
+func (s *Syncer) step(ctx context.Context, mode stepMode) {
 	if !s.stepMu.TryLock() {
 		return
 	}
 	defer s.stepMu.Unlock()
+
+	s.mu.Lock()
+	if s.status.CircuitOpen {
+		s.mu.Unlock()
+		return
+	}
+	if mode != stepManual && !s.nextRetryAt.IsZero() && s.now().Before(s.nextRetryAt) {
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
 
 	var running bool
 	var clientExePath string
@@ -299,10 +505,14 @@ func (s *Syncer) step(ctx context.Context, force bool) {
 		s.status.GameClients = nil
 		s.status.SelectedPaired = false
 		s.status.Syncing = false
-		s.status.LastSyncMessage = "Idle (EVE Frontier client not detected)"
+		if !s.status.CircuitOpen {
+			s.resetBackoffLocked()
+			s.status.LastSyncMessage = "Idle (EVE Frontier client not detected)"
+		}
 		st := s.copyStatusLocked()
 		s.mu.Unlock()
 		s.emit(st)
+		s.signalRetryUpdate()
 		return
 	}
 	s.mu.Unlock()
@@ -310,21 +520,30 @@ func (s *Syncer) step(ctx context.Context, force bool) {
 	clients, err := s.ghost.ListClients(ctx)
 	s.mu.Lock()
 	if err != nil {
+		if ctx.Err() != nil {
+			s.mu.Unlock()
+			return
+		}
 		log.Printf("ERROR ghost.ListClients: %v", err)
-		s.status.LastError = err.Error()
 		s.status.GameClients = nil
 		s.status.SelectedPaired = false
+		s.recordFailureLocked(err)
 		st := s.copyStatusLocked()
 		s.mu.Unlock()
 		s.emit(st)
+		s.signalRetryUpdate()
 		return
 	}
 	s.status.GameClients = clients
 	s.reconcileSelectedLocked(clients)
 
-	shouldSync := s.authenticated && !s.status.Paused && s.status.SelectedCharacter != "" && s.status.SelectedPaired
-	if shouldSync && !force && !s.lastSyncAttempt.IsZero() && s.now().Sub(s.lastSyncAttempt) < s.pollInterval {
+	eligibleToSync := s.authenticated && !s.status.Paused && s.status.SelectedCharacter != "" && s.status.SelectedPaired
+	shouldSync := eligibleToSync
+	if shouldSync && mode == stepScheduled && s.status.ConsecutiveFailures == 0 && !s.lastSyncAttempt.IsZero() && s.now().Sub(s.lastSyncAttempt) < s.pollInterval {
 		shouldSync = false
+	}
+	if !eligibleToSync && s.status.ConsecutiveFailures > 0 {
+		s.recordSuccessLocked()
 	}
 	if !shouldSync {
 		if !s.authenticated {
@@ -339,6 +558,7 @@ func (s *Syncer) step(ctx context.Context, force bool) {
 		st := s.copyStatusLocked()
 		s.mu.Unlock()
 		s.emit(st)
+		s.signalRetryUpdate()
 		return
 	}
 	charName := s.status.SelectedCharacter
@@ -355,16 +575,21 @@ func (s *Syncer) step(ctx context.Context, force bool) {
 	s.mu.Lock()
 	s.status.Syncing = false
 	if syncErr != nil {
+		if ctx.Err() != nil {
+			s.mu.Unlock()
+			return
+		}
 		log.Printf("ERROR sync (%s): %v", charName, syncErr)
-		s.status.LastError = syncErr.Error()
+		s.recordFailureLocked(syncErr)
 	} else {
-		s.status.LastError = ""
+		s.recordSuccessLocked()
 		s.status.LastSyncAt = s.now().UTC().Format(time.RFC3339)
 		s.status.LastSyncMessage = summary
 	}
 	st = s.copyStatusLocked()
 	s.mu.Unlock()
 	s.emit(st)
+	s.signalRetryUpdate()
 }
 
 func (s *Syncer) reconcileSelectedLocked(clients []ghost.GameClient) {
@@ -570,6 +795,7 @@ func (s *Syncer) syncMapData(ctx context.Context, charName string) (string, erro
 			targets = append(targets, surveyTarget{entry: entry, recID: recID, isHere: isHere})
 		}
 
+		consecutiveSurveyErrs := 0
 		for i, target := range targets {
 			if ctx.Err() != nil {
 				break
@@ -588,8 +814,13 @@ func (s *Syncer) syncMapData(ctx context.Context, charName string) (string, erro
 				if arsenal.IsWorldChanged(err) {
 					return "", err
 				}
+				consecutiveSurveyErrs++
+				if consecutiveSurveyErrs >= 2 || len(targets) == 1 {
+					return "", err
+				}
 				continue
 			}
+			consecutiveSurveyErrs = 0
 			if !target.isHere {
 				s.mu.Lock()
 				s.surveyedNeighbors[target.recID] = target.entry.Visited
@@ -620,16 +851,20 @@ func (s *Syncer) syncSystemSurvey(
 	recordID string,
 	fetchMapInfo bool,
 ) (bool, error) {
-	smap, err := s.ghost.GetSystemMap(ctx, charName, entry.ID)
-	if err != nil {
-		log.Printf("WARN ghost.GetSystemMap (%s): %v", entry.ID, err)
+	smap, mapErr := s.ghost.GetSystemMap(ctx, charName, entry.ID)
+	if mapErr != nil {
+		log.Printf("WARN ghost.GetSystemMap (%s): %v", entry.ID, mapErr)
 	}
 	var info *ghost.SystemMapInfo
+	var infoErr error
 	if fetchMapInfo {
-		info, err = s.ghost.GetMapInfo(ctx, charName, entry.ID)
-		if err != nil {
-			log.Printf("WARN ghost.GetMapInfo (%s): %v", entry.ID, err)
+		info, infoErr = s.ghost.GetMapInfo(ctx, charName, entry.ID)
+		if infoErr != nil {
+			log.Printf("WARN ghost.GetMapInfo (%s): %v", entry.ID, infoErr)
 		}
+	}
+	if mapErr != nil && (!fetchMapInfo || infoErr != nil) {
+		return false, fmt.Errorf("ghostprotocol survey %s: %w", entry.Name, mapErr)
 	}
 
 	req := arsenal.SystemSurveyRequest{}

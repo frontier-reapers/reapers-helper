@@ -25,6 +25,7 @@ var (
 	procDestroyIcon            = modUser32.NewProc("DestroyIcon")
 	procShowWindow             = modUser32.NewProc("ShowWindow")
 	procIsIconic               = modUser32.NewProc("IsIconic")
+	procBringWindowToTop       = modUser32.NewProc("BringWindowToTop")
 	procSetForegroundWindow    = modUser32.NewProc("SetForegroundWindow")
 )
 
@@ -143,6 +144,7 @@ func focusMainWindow() {
 	} else {
 		procShowWindow.Call(hwnd, swShow)
 	}
+	procBringWindowToTop.Call(hwnd)
 	procSetForegroundWindow.Call(hwnd)
 }
 

@@ -27,6 +27,13 @@
   </header>
 
   <div id="update-banner" class="alert update-banner" role="status" aria-live="polite" hidden></div>
+  <div id="circuit-banner" class="alert alert-error circuit-banner" role="alert" hidden>
+    <div class="circuit-banner-body">
+      <strong id="circuit-banner-title">GhostProtocol / Sync Paused (Circuit Breaker Open)</strong>
+      <span id="circuit-banner-detail" class="circuit-banner-detail mono"></span>
+    </div>
+    <button id="btn-rearm-banner" class="btn btn-primary btn-sm" type="button">Re-arm</button>
+  </div>
 
   <main class="grid">
     <section class="card" data-panel="status" aria-labelledby="heading-status">
@@ -84,6 +91,7 @@
           </button>
         </h2>
         <div class="btn-group">
+          <button id="btn-rearm" class="btn btn-primary btn-sm" type="button" hidden>Re-arm</button>
           <button id="btn-pause" class="btn btn-secondary btn-sm" type="button">Pause</button>
           <button id="btn-sync-now" class="btn btn-secondary btn-sm" type="button">Sync Now</button>
         </div>

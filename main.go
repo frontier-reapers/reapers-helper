@@ -2,6 +2,7 @@ package main
 
 import (
 	"embed"
+	"errors"
 	"log"
 
 	"github.com/wailsapp/wails/v2"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/frontier-reapers/reapers-helper/internal/applog"
 	"github.com/frontier-reapers/reapers-helper/internal/config"
+	"github.com/frontier-reapers/reapers-helper/internal/singleinstance"
 	"github.com/frontier-reapers/reapers-helper/internal/updater"
 )
 
@@ -24,12 +26,25 @@ var appIcon []byte
 func main() {
 	updater.HandleStartupHandoff()
 
+	instanceLock, lockErr := singleinstance.Acquire("reapers-helper", nil)
+	if errors.Is(lockErr, singleinstance.ErrAlreadyRunning) {
+		return
+	}
+	if instanceLock != nil {
+		defer func() {
+			_ = instanceLock.Close()
+		}()
+	}
+
 	closeLog, logPath, logErr := applog.SetupDefault()
 	if closeLog != nil {
 		defer closeLog()
 	}
 	if logErr != nil {
 		log.Printf("WARN failed to open log file %q: %v", logPath, logErr)
+	}
+	if lockErr != nil {
+		log.Printf("WARN single-instance lock unavailable: %v", lockErr)
 	}
 
 	cfg, err := config.Load()
@@ -38,6 +53,12 @@ func main() {
 	}
 
 	app := NewApp(cfg)
+	if instanceLock != nil {
+		instanceLock.SetOnFocus(app.ShowWindow)
+		app.setReleaseLockFn(func() {
+			_ = instanceLock.Close()
+		})
+	}
 
 	err = wails.Run(&options.App{
 		Title:     "Reapers Helper",

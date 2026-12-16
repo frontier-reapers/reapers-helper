@@ -6,7 +6,9 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type fakeRunner struct {
@@ -318,5 +320,82 @@ func TestClientSetCLIConcurrent(t *testing.T) {
 	wg.Wait()
 	if got := c.CLI(); got.Path != `D:\b\ghostprotocol.exe` || !got.Exists {
 		t.Fatalf("unexpected final CLI: %+v", got)
+	}
+}
+
+type blockingRunner struct {
+	active        atomic.Int32
+	maxConcurrent atomic.Int32
+	entered       chan struct{}
+	release       chan struct{}
+}
+
+func (b *blockingRunner) Run(ctx context.Context, _ string, _ []string, _ []byte) ([]byte, []byte, error) {
+	cur := b.active.Add(1)
+	defer b.active.Add(-1)
+	for {
+		prev := b.maxConcurrent.Load()
+		if cur <= prev || b.maxConcurrent.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	if b.entered != nil {
+		select {
+		case b.entered <- struct{}{}:
+		default:
+		}
+	}
+	if b.release != nil {
+		select {
+		case <-b.release:
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+	}
+	return []byte(`[]`), nil, nil
+}
+
+func TestClientSerializesSubprocessesAndRespectsCancel(t *testing.T) {
+	br := &blockingRunner{
+		entered: make(chan struct{}, 4),
+		release: make(chan struct{}),
+	}
+	c := NewClient(ResolvedCLI{Path: "/mock/ghostprotocol", Exists: true}, "reapers-helper", "observe", br)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := c.ListClients(context.Background())
+			errs <- err
+		}()
+	}
+
+	// Wait until the first call enters the runner.
+	select {
+	case <-br.entered:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for first call to enter runner")
+	}
+
+	// While the first call is blocked, a second caller with an expiring context should fail cleanly without entering runner.
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := c.Call(cancelCtx, "Reaper One", "get_ship_state", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded while waiting on semaphore, got %v", err)
+	}
+
+	close(br.release)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("unexpected ListClients error: %v", err)
+		}
+	}
+	if got := br.maxConcurrent.Load(); got != 1 {
+		t.Fatalf("maxConcurrent = %d, want 1", got)
 	}
 }

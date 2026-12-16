@@ -2,6 +2,9 @@ package syncer
 
 import (
 	"context"
+	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,16 +21,22 @@ type fakeScopes map[string]bool
 func (f fakeScopes) HasScope(s string) bool { return f[s] }
 
 type fakeGhost struct {
-	listCalls int
-	mapCalls  map[string]int
-	infoCalls map[string]int
-	clients   []ghost.GameClient
-	known     *ghost.KnownSystemsResult
-	smap      *ghost.SystemMapData
-	smapByID  map[string]*ghost.SystemMapData
-	info      *ghost.SystemMapInfo
-	infoByID  map[string]*ghost.SystemMapInfo
-	kills     map[string]any
+	listCalls  int
+	listCallsA atomic.Int32
+	knownCalls int
+	mapCalls   map[string]int
+	infoCalls  map[string]int
+	clients    []ghost.GameClient
+	listErr    error
+	known      *ghost.KnownSystemsResult
+	knownErr   error
+	smap       *ghost.SystemMapData
+	smapByID   map[string]*ghost.SystemMapData
+	mapErr     error
+	info       *ghost.SystemMapInfo
+	infoByID   map[string]*ghost.SystemMapInfo
+	infoErr    error
+	kills      map[string]any
 }
 
 func (g *fakeGhost) CLI() ghost.ResolvedCLI {
@@ -36,10 +45,18 @@ func (g *fakeGhost) CLI() ghost.ResolvedCLI {
 
 func (g *fakeGhost) ListClients(context.Context) ([]ghost.GameClient, error) {
 	g.listCalls++
+	g.listCallsA.Add(1)
+	if g.listErr != nil {
+		return nil, g.listErr
+	}
 	return g.clients, nil
 }
 
 func (g *fakeGhost) ListKnownSystems(context.Context, string) (*ghost.KnownSystemsResult, error) {
+	g.knownCalls++
+	if g.knownErr != nil {
+		return nil, g.knownErr
+	}
 	return g.known, nil
 }
 
@@ -48,6 +65,9 @@ func (g *fakeGhost) GetSystemMap(_ context.Context, _ string, solarSystemID stri
 		g.mapCalls = make(map[string]int)
 	}
 	g.mapCalls[solarSystemID]++
+	if g.mapErr != nil {
+		return nil, g.mapErr
+	}
 	if g.smapByID != nil {
 		if v, ok := g.smapByID[solarSystemID]; ok {
 			return v, nil
@@ -61,6 +81,9 @@ func (g *fakeGhost) GetMapInfo(_ context.Context, _ string, solarSystemID string
 		g.infoCalls = make(map[string]int)
 	}
 	g.infoCalls[solarSystemID]++
+	if g.infoErr != nil {
+		return nil, g.infoErr
+	}
 	if g.infoByID != nil {
 		if v, ok := g.infoByID[solarSystemID]; ok {
 			return v, nil
@@ -321,5 +344,216 @@ func TestSyncerResolveClientCLIAndRefreshCLI(t *testing.T) {
 	st2 := s.Status()
 	if !st2.CLIExplicit || st2.CLIPath != `G:\Custom\ghostprotocol.exe` || st2.Server != "stillness" {
 		t.Fatalf("unexpected status after RefreshCLI: %+v", st2)
+	}
+}
+
+func TestSyncerExponentialBackoffAndRecovery(t *testing.T) {
+	proc := &fakeProc{running: true}
+	gh := &fakeGhost{
+		clients: []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+		known:   &ghost.KnownSystemsResult{Here: ghost.KnownSystem{ID: "30000001", Name: "SYS|001"}},
+		listErr: errors.New("ghostprotocol crashed immediately"),
+	}
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	s := New(Options{
+		ProcChecker:            proc,
+		Ghost:                  gh,
+		Arsenal:                &fakeArsenal{},
+		Scopes:                 fakeScopes{"map:read": true},
+		PollInterval:           45 * time.Second,
+		ClientCheckInterval:    15 * time.Second,
+		MaxConsecutiveFailures: 5,
+		BackoffInitial:         5 * time.Second,
+		BackoffMax:             60 * time.Second,
+		Now:                    func() time.Time { return now },
+	})
+	s.SetAuthenticated(true, "Reaper One")
+
+	wantBackoffs := []int{5, 10, 20, 40}
+	for idx, wantSec := range wantBackoffs {
+		s.step(context.Background(), stepScheduled)
+		st := s.Status()
+		if st.ConsecutiveFailures != idx+1 || st.BackoffSeconds != wantSec || st.CircuitOpen {
+			t.Fatalf("failure %d: got failures=%d backoff=%ds circuit=%v, want failures=%d backoff=%ds circuit=false",
+				idx+1, st.ConsecutiveFailures, st.BackoffSeconds, st.CircuitOpen, idx+1, wantSec)
+		}
+		callsBeforeCooldown := gh.listCalls
+
+		// Scheduled tick before backoff expires must NOT invoke GhostProtocol.
+		now = now.Add(time.Duration(wantSec-1) * time.Second)
+		s.step(context.Background(), stepScheduled)
+		if gh.listCalls != callsBeforeCooldown {
+			t.Fatalf("expected cooldown skip at %ds, listCalls went from %d to %d", wantSec-1, callsBeforeCooldown, gh.listCalls)
+		}
+
+		// Advance past backoff deadline so next scheduled step executes.
+		now = now.Add(1 * time.Second)
+	}
+
+	// Recovery on next attempt clears failure counters and backoff.
+	gh.listErr = nil
+	s.step(context.Background(), stepScheduled)
+	st := s.Status()
+	if st.ConsecutiveFailures != 0 || st.BackoffSeconds != 0 || st.NextRetryAt != "" || st.CircuitOpen || st.LastError != "" {
+		t.Fatalf("expected clean state after recovery, got %+v", st)
+	}
+}
+
+func TestSyncerCircuitBreakerTripsAndRearms(t *testing.T) {
+	proc := &fakeProc{running: true}
+	gh := &fakeGhost{
+		clients: []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+		known:   &ghost.KnownSystemsResult{Here: ghost.KnownSystem{ID: "30000001", Name: "SYS|001"}},
+		listErr: errors.New("exit status 3221225477"),
+	}
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	s := New(Options{
+		ProcChecker:            proc,
+		Ghost:                  gh,
+		Arsenal:                &fakeArsenal{},
+		Scopes:                 fakeScopes{"map:read": true},
+		MaxConsecutiveFailures: 3,
+		BackoffInitial:         5 * time.Second,
+		BackoffMax:             60 * time.Second,
+		Now:                    func() time.Time { return now },
+	})
+	s.SetAuthenticated(true, "Reaper One")
+
+	for i := 0; i < 3; i++ {
+		s.SyncOnce(context.Background())
+	}
+
+	st := s.Status()
+	if !st.CircuitOpen || st.ConsecutiveFailures != 3 || st.MaxFailures != 3 || !strings.Contains(st.CircuitError, "3221225477") {
+		t.Fatalf("expected open circuit after 3 failures, got %+v", st)
+	}
+	callsAtTrip := gh.listCalls
+
+	// Neither scheduled steps nor manual SyncOnce invoke GhostProtocol while circuit is open.
+	now = now.Add(5 * time.Minute)
+	s.step(context.Background(), stepScheduled)
+	s.SyncOnce(context.Background())
+	if gh.listCalls != callsAtTrip {
+		t.Fatalf("expected 0 GhostProtocol calls while circuit open, got %d -> %d", callsAtTrip, gh.listCalls)
+	}
+
+	// Fix underlying failure and re-arm.
+	gh.listErr = nil
+	rearmSt := s.Rearm()
+	if rearmSt.CircuitOpen || rearmSt.ConsecutiveFailures != 0 || rearmSt.CircuitError != "" || rearmSt.LastError != "" {
+		t.Fatalf("expected Rearm to clear circuit state, got %+v", rearmSt)
+	}
+
+	st = s.SyncOnce(context.Background())
+	if st.CircuitOpen || st.ConsecutiveFailures != 0 || st.LastError != "" {
+		t.Fatalf("expected healthy sync after Rearm, got %+v", st)
+	}
+	if gh.listCalls <= callsAtTrip {
+		t.Fatalf("expected GhostProtocol calls to resume after Rearm")
+	}
+}
+
+func TestSyncerPerformSyncAndSurveyFailuresTripCircuitAndBypassPollInterval(t *testing.T) {
+	proc := &fakeProc{running: true}
+	gh := &fakeGhost{
+		clients: []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+		known: &ghost.KnownSystemsResult{
+			Here: ghost.KnownSystem{ID: "30000001", Name: "SYS|001"},
+			Systems: []ghost.KnownSystem{
+				{ID: "30000002", Name: "SYS|002"},
+				{ID: "30000003", Name: "SYS|003"},
+				{ID: "30000004", Name: "SYS|004"},
+			},
+		},
+		mapErr:  errors.New("ghostprotocol call-json failed"),
+		infoErr: errors.New("ghostprotocol call-json failed"),
+	}
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	s := New(Options{
+		ProcChecker:            proc,
+		Ghost:                  gh,
+		Arsenal:                &fakeArsenal{},
+		Scopes:                 fakeScopes{"map:read": true, "map:write": true},
+		PollInterval:           45 * time.Second,
+		MaxConsecutiveFailures: 2,
+		BackoffInitial:         5 * time.Second,
+		BackoffMax:             60 * time.Second,
+		Now:                    func() time.Time { return now },
+	})
+	s.SetAuthenticated(true, "Reaper One")
+
+	// First scheduled attempt: survey loop should abort after 2 consecutive survey errors instead of hitting all 4 systems.
+	s.step(context.Background(), stepScheduled)
+	st := s.Status()
+	if st.ConsecutiveFailures != 1 || st.BackoffSeconds != 5 || st.CircuitOpen {
+		t.Fatalf("expected 1 failure with 5s backoff, got %+v", st)
+	}
+	if totalMapCalls := gh.mapCalls["30000001"] + gh.mapCalls["30000002"] + gh.mapCalls["30000003"] + gh.mapCalls["30000004"]; totalMapCalls != 2 {
+		t.Fatalf("expected survey loop to abort after 2 consecutive errors, got %d map calls", totalMapCalls)
+	}
+
+	// Advance only by 5s (< PollInterval of 45s): retry MUST proceed because backoff governs retries.
+	now = now.Add(5 * time.Second)
+	s.step(context.Background(), stepScheduled)
+	st = s.Status()
+	if !st.CircuitOpen || st.ConsecutiveFailures != 2 {
+		t.Fatalf("expected circuit open on 2nd failure after 5s backoff, got %+v", st)
+	}
+}
+
+func TestSyncerRunExecutesBackoffRetriesAndStopsAtCircuitOpen(t *testing.T) {
+	proc := &fakeProc{running: true}
+	gh := &fakeGhost{
+		clients: []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+		listErr: errors.New("boom"),
+	}
+	tripped := make(chan struct{})
+	s := New(Options{
+		ProcChecker:            proc,
+		Ghost:                  gh,
+		Arsenal:                &fakeArsenal{},
+		Scopes:                 fakeScopes{"map:read": true},
+		PollInterval:           10 * time.Second,
+		ClientCheckInterval:    10 * time.Second, // long ticker so retries come strictly from backoff timer
+		MaxConsecutiveFailures: 3,
+		BackoffInitial:         15 * time.Millisecond,
+		BackoffMax:             40 * time.Millisecond,
+		OnStatus: func(st Status) {
+			if st.CircuitOpen {
+				select {
+				case <-tripped:
+				default:
+					close(tripped)
+				}
+			}
+		},
+	})
+	s.SetAuthenticated(true, "Reaper One")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.Run(ctx)
+	}()
+
+	select {
+	case <-tripped:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for Run loop to trip circuit; status=%+v listCalls=%d", s.Status(), gh.listCallsA.Load())
+	}
+
+	callsAtTrip := gh.listCallsA.Load()
+	time.Sleep(80 * time.Millisecond)
+	if got := gh.listCallsA.Load(); got != callsAtTrip {
+		t.Fatalf("expected no extra ListClients calls after circuit tripped, got %d -> %d", callsAtTrip, got)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Run did not exit on cancel")
 	}
 }
