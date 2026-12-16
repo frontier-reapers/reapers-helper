@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -150,6 +151,7 @@ type ShipSnapshot struct {
 
 // Client wraps read-only GhostProtocol CLI invocations.
 type Client struct {
+	mu              sync.RWMutex
 	cli             ResolvedCLI
 	program         string
 	scopes          string
@@ -180,7 +182,18 @@ func NewClient(cli ResolvedCLI, program, scopes string, runner CommandRunner) *C
 }
 
 // CLI returns the resolved binary metadata.
-func (c *Client) CLI() ResolvedCLI { return c.cli }
+func (c *Client) CLI() ResolvedCLI {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.cli
+}
+
+// SetCLI updates the resolved GhostProtocol CLI binary metadata safely at runtime.
+func (c *Client) SetCLI(cli ResolvedCLI) {
+	c.mu.Lock()
+	c.cli = cli
+	c.mu.Unlock()
+}
 
 // ResolveCLI locates ghostprotocol/armyofone/swarm across Windows, macOS, and Linux (Wine/Lutris/Proton/WSL).
 func ResolveCLI(explicitPath, server string) ResolvedCLI {
@@ -190,17 +203,22 @@ func ResolveCLI(explicitPath, server string) ResolvedCLI {
 		return err == nil && !st.IsDir()
 	}
 	extraPrefixes := discoverLinuxWinePrefixes(home)
-	cli := resolveCLIWithPrefixes(runtime.GOOS, explicitPath, server, home, os.Getenv("WINEPREFIX"), extraPrefixes, exists, exec.LookPath)
-	if cli.UseWine {
-		if envWine := strings.TrimSpace(os.Getenv("REAPERS_HELPER_WINE")); envWine != "" {
-			cli.WineBin = envWine
-		} else if rt := detectRunningWineRuntime(cli.WinePrefix); rt.WineBin != "" {
-			cli.WineBin = rt.WineBin
-		} else if proton := strings.TrimSpace(os.Getenv("PROTONPATH")); proton != "" {
-			cand := path.Join(proton, "files", "bin", "wine")
-			if exists(cand) {
-				cli.WineBin = cand
-			}
+	cli := resolveCLIWithPrefixesAndDrives(runtime.GOOS, explicitPath, server, home, os.Getenv("WINEPREFIX"), extraPrefixes, localFixedDrives(), exists, exec.LookPath)
+	return populateWineBin(cli, exists)
+}
+
+func populateWineBin(cli ResolvedCLI, exists func(string) bool) ResolvedCLI {
+	if !cli.UseWine {
+		return cli
+	}
+	if envWine := strings.TrimSpace(os.Getenv("REAPERS_HELPER_WINE")); envWine != "" {
+		cli.WineBin = envWine
+	} else if rt := detectRunningWineRuntime(cli.WinePrefix); rt.WineBin != "" {
+		cli.WineBin = rt.WineBin
+	} else if proton := strings.TrimSpace(os.Getenv("PROTONPATH")); proton != "" {
+		cand := path.Join(proton, "files", "bin", "wine")
+		if exists(cand) {
+			cli.WineBin = cand
 		}
 	}
 	return cli
@@ -212,12 +230,23 @@ func ResolveCLIWith(
 	exists func(string) bool,
 	lookPath func(string) (string, error),
 ) ResolvedCLI {
-	return resolveCLIWithPrefixes(goos, explicitPath, server, home, winePrefix, nil, exists, lookPath)
+	return resolveCLIWithPrefixesAndDrives(goos, explicitPath, server, home, winePrefix, nil, []string{"C:"}, exists, lookPath)
 }
 
-func resolveCLIWithPrefixes(
+// ResolveCLIWithDrives resolves the CLI using injected platform probes and Windows fixed drive letters.
+func ResolveCLIWithDrives(
+	goos, explicitPath, server, home, winePrefix string,
+	drives []string,
+	exists func(string) bool,
+	lookPath func(string) (string, error),
+) ResolvedCLI {
+	return resolveCLIWithPrefixesAndDrives(goos, explicitPath, server, home, winePrefix, nil, drives, exists, lookPath)
+}
+
+func resolveCLIWithPrefixesAndDrives(
 	goos, explicitPath, server, home, winePrefix string,
 	extraPrefixes []string,
+	drives []string,
 	exists func(string) bool,
 	lookPath func(string) (string, error),
 ) ResolvedCLI {
@@ -259,9 +288,14 @@ func resolveCLIWithPrefixes(
 	var candidates []candidate
 	switch goos {
 	case "windows":
-		for _, s := range servers {
-			for _, bin := range []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"} {
-				candidates = append(candidates, candidate{path: `C:\CCP\EVE Frontier\` + s + `\bin64\` + bin, server: s})
+		normDrives := normalizeDrives(drives)
+		for _, rootRel := range []string{`CCP\EVE Frontier`, `Games\CCP\EVE Frontier`} {
+			for _, d := range normDrives {
+				for _, s := range servers {
+					for _, bin := range []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"} {
+						candidates = append(candidates, candidate{path: d + `\` + rootRel + `\` + s + `\bin64\` + bin, server: s})
+					}
+				}
 			}
 		}
 	case "darwin":
@@ -368,6 +402,125 @@ func inferWinePrefix(cliPath string) string {
 	return path.Clean(normalized[:idx])
 }
 
+// ResolveCLIFromClientExe locates a sibling GhostProtocol CLI next to a running
+// EVE Frontier client executable (e.g. exefile.exe in bin64/).
+func ResolveCLIFromClientExe(clientExePath, server string) (ResolvedCLI, bool) {
+	exists := func(p string) bool {
+		st, err := os.Stat(p)
+		return err == nil && !st.IsDir()
+	}
+	cli, ok := ResolveCLIFromClientExeWith(runtime.GOOS, clientExePath, server, exists)
+	if !ok {
+		return ResolvedCLI{}, false
+	}
+	return populateWineBin(cli, exists), true
+}
+
+// ResolveCLIFromClientExeWith resolves a sibling GhostProtocol CLI next to clientExePath
+// using an injected file existence probe.
+func ResolveCLIFromClientExeWith(goos, clientExePath, server string, exists func(string) bool) (ResolvedCLI, bool) {
+	trimmed := strings.TrimSpace(clientExePath)
+	if trimmed == "" || exists == nil {
+		return ResolvedCLI{}, false
+	}
+	srv := strings.ToLower(strings.TrimSpace(server))
+	if srv == "" {
+		srv = "stillness"
+	}
+
+	dir, sep := splitDirAndSep(trimmed)
+	if dir == "" {
+		return ResolvedCLI{}, false
+	}
+
+	bins := []string{"ghostprotocol", "armyofone", "swarm"}
+	if goos == "windows" || strings.HasSuffix(strings.ToLower(trimmed), ".exe") {
+		bins = []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"}
+	}
+
+	var candidates []string
+	for _, bin := range bins {
+		candidates = append(candidates, joinWithSep(dir, bin, sep))
+	}
+	if goos == "darwin" && strings.HasSuffix(strings.ToLower(dir), "/contents/macos") {
+		resBin64 := path.Join(path.Dir(dir), "Resources", "bin64")
+		for _, bin := range []string{"ghostprotocol", "armyofone", "swarm"} {
+			candidates = append(candidates, path.Join(resBin64, bin))
+		}
+	}
+
+	for _, cand := range candidates {
+		if exists(cand) {
+			useWine := needsWine(goos, cand)
+			wp := ""
+			if useWine {
+				wp = inferWinePrefix(cand)
+			}
+			return ResolvedCLI{
+				Path:       cand,
+				Server:     inferServer(cand, srv),
+				Exists:     true,
+				Explicit:   false,
+				UseWine:    useWine,
+				WinePrefix: wp,
+			}, true
+		}
+	}
+	return ResolvedCLI{}, false
+}
+
+func normalizeDrives(drives []string) []string {
+	if len(drives) == 0 {
+		return []string{"C:"}
+	}
+	seen := make(map[string]bool, len(drives))
+	out := make([]string, 0, len(drives))
+	for _, d := range drives {
+		cleaned := strings.TrimRight(strings.TrimSpace(d), `\/`)
+		if len(cleaned) == 1 && ((cleaned[0] >= 'a' && cleaned[0] <= 'z') || (cleaned[0] >= 'A' && cleaned[0] <= 'Z')) {
+			cleaned += ":"
+		}
+		if len(cleaned) != 2 || cleaned[1] != ':' {
+			continue
+		}
+		upper := strings.ToUpper(cleaned)
+		if seen[upper] {
+			continue
+		}
+		seen[upper] = true
+		out = append(out, upper)
+	}
+	if len(out) == 0 {
+		return []string{"C:"}
+	}
+	return out
+}
+
+func splitDirAndSep(p string) (string, string) {
+	if strings.Contains(p, `\`) {
+		idx := strings.LastIndexByte(p, '\\')
+		if idx <= 0 {
+			return "", `\`
+		}
+		return p[:idx], `\`
+	}
+	idx := strings.LastIndexByte(p, '/')
+	if idx < 0 {
+		return "", "/"
+	}
+	if idx == 0 {
+		return "/", "/"
+	}
+	return p[:idx], "/"
+}
+
+func joinWithSep(dir, elem, sep string) string {
+	if dir == "/" {
+		return "/" + elem
+	}
+	return strings.TrimRight(dir, sep) + sep + elem
+}
+
 func needsWine(goos, path string) bool {
 	if goos != "linux" {
 		return false
@@ -387,15 +540,16 @@ func inferServer(path, fallback string) string {
 }
 
 func (c *Client) execCLI(ctx context.Context, args []string, stdin []byte) ([]byte, error) {
-	if !c.cli.Exists {
-		return nil, fmt.Errorf("GhostProtocol CLI not found at %s", c.cli.Path)
+	cli := c.CLI()
+	if !cli.Exists {
+		return nil, fmt.Errorf("GhostProtocol CLI not found at %s", cli.Path)
 	}
-	bin := c.cli.Path
+	bin := cli.Path
 	runArgs := args
 	var runEnv []string
-	if c.cli.UseWine {
-		wineBin := c.cli.WineBin
-		prefix := c.cli.WinePrefix
+	if cli.UseWine {
+		wineBin := cli.WineBin
+		prefix := cli.WinePrefix
 		runEnv = append(runEnv, "WINEDEBUG=-all")
 		if c.wineProbe != nil {
 			rt := c.wineProbe(prefix)
@@ -417,7 +571,7 @@ func (c *Client) execCLI(ctx context.Context, args []string, stdin []byte) ([]by
 			runEnv = append(runEnv, "WINEPREFIX="+prefix)
 		}
 		bin = wineBin
-		runArgs = append([]string{c.cli.Path}, args...)
+		runArgs = append([]string{cli.Path}, args...)
 	}
 	var stdout, stderr []byte
 	var err error

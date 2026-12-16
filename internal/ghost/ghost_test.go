@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -232,5 +233,90 @@ func TestMergeEnvOverridesExistingKeys(t *testing.T) {
 	want := "PATH=/usr/bin|WINEPREFIX=/new|WINEDEBUG=-all|WINEFSYNC=1"
 	if got != want {
 		t.Fatalf("mergeEnv = %q, want %q", got, want)
+	}
+}
+
+func TestResolveCLIWithDrives(t *testing.T) {
+	// Finds D:\CCP\EVE Frontier\... when C: is absent.
+	dDrive := ResolveCLIWithDrives("windows", "", "stillness", `C:\Users\me`, "", []string{"C:", "D:", "E:"}, func(p string) bool {
+		return strings.EqualFold(p, `D:\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe`)
+	}, nil)
+	if !dDrive.Exists || dDrive.Path != `D:\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe` || dDrive.Server != "stillness" {
+		t.Fatalf("expected D:\\CCP path, got %+v", dDrive)
+	}
+
+	// Finds E:\Games\CCP\EVE Frontier\... when no \CCP root exists.
+	gamesDrive := ResolveCLIWithDrives("windows", "", "stillness", `C:\Users\me`, "", []string{"C:", "D:", "E:"}, func(p string) bool {
+		return strings.EqualFold(p, `E:\Games\CCP\EVE Frontier\liminality\bin64\ghostprotocol.exe`)
+	}, nil)
+	if !gamesDrive.Exists || gamesDrive.Path != `E:\Games\CCP\EVE Frontier\liminality\bin64\ghostprotocol.exe` || gamesDrive.Server != "liminality" {
+		t.Fatalf("expected E:\\Games\\CCP path, got %+v", gamesDrive)
+	}
+
+	// Prioritizes C:\CCP over D:\CCP and \CCP over \Games\CCP.
+	priority := ResolveCLIWithDrives("windows", "", "stillness", `C:\Users\me`, "", []string{"C:", "D:"}, func(p string) bool {
+		return strings.EqualFold(p, `C:\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe`) ||
+			strings.EqualFold(p, `D:\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe`) ||
+			strings.EqualFold(p, `C:\Games\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe`)
+	}, nil)
+	if priority.Path != `C:\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe` {
+		t.Fatalf("expected C:\\CCP priority, got %+v", priority)
+	}
+}
+
+func TestResolveCLIFromClientExeWith(t *testing.T) {
+	win, ok := ResolveCLIFromClientExeWith("windows", `F:\Custom\EVE Frontier\liminality\bin64\exefile.exe`, "stillness", func(p string) bool {
+		return strings.EqualFold(p, `F:\Custom\EVE Frontier\liminality\bin64\ghostprotocol.exe`)
+	})
+	if !ok || !win.Exists || win.Explicit || win.Server != "liminality" || win.Path != `F:\Custom\EVE Frontier\liminality\bin64\ghostprotocol.exe` {
+		t.Fatalf("unexpected windows sibling resolution: ok=%v cli=%+v", ok, win)
+	}
+
+	macApp, ok := ResolveCLIFromClientExeWith("darwin", "/Applications/EVE Frontier.app/Contents/MacOS/EVE Frontier", "stillness", func(p string) bool {
+		return p == "/Applications/EVE Frontier.app/Contents/Resources/bin64/ghostprotocol"
+	})
+	if !ok || !macApp.Exists || macApp.Path != "/Applications/EVE Frontier.app/Contents/Resources/bin64/ghostprotocol" {
+		t.Fatalf("unexpected macOS app bundle sibling resolution: ok=%v cli=%+v", ok, macApp)
+	}
+
+	wsl, ok := ResolveCLIFromClientExeWith("linux", "/mnt/d/Games/CCP/EVE Frontier/stillness/bin64/exefile.exe", "stillness", func(p string) bool {
+		return p == "/mnt/d/Games/CCP/EVE Frontier/stillness/bin64/ghostprotocol.exe"
+	})
+	if !ok || !wsl.Exists || wsl.UseWine {
+		t.Fatalf("unexpected WSL sibling resolution: ok=%v cli=%+v", ok, wsl)
+	}
+
+	wine, ok := ResolveCLIFromClientExeWith("linux", "/home/u/.wine/drive_c/CCP/EVE Frontier/stillness/bin64/exefile.exe", "stillness", func(p string) bool {
+		return p == "/home/u/.wine/drive_c/CCP/EVE Frontier/stillness/bin64/ghostprotocol.exe"
+	})
+	if !ok || !wine.Exists || !wine.UseWine || wine.WinePrefix != "/home/u/.wine" {
+		t.Fatalf("unexpected Wine sibling resolution: ok=%v cli=%+v", ok, wine)
+	}
+
+	if _, ok := ResolveCLIFromClientExeWith("windows", "", "stillness", func(string) bool { return true }); ok {
+		t.Fatalf("expected empty clientExePath to return ok=false")
+	}
+}
+
+func TestClientSetCLIConcurrent(t *testing.T) {
+	c := NewClient(ResolvedCLI{Path: `C:\a\ghostprotocol.exe`, Exists: false}, "reapers-helper", "observe", fakeRunner{
+		fn: func(name string, _ []string, _ []byte) ([]byte, []byte, error) {
+			return []byte("[]"), nil, nil
+		},
+	})
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for j := 0; j < 25; j++ {
+				c.SetCLI(ResolvedCLI{Path: `D:\b\ghostprotocol.exe`, Exists: true, Server: "stillness"})
+				_ = c.CLI()
+			}
+		}(i)
+	}
+	wg.Wait()
+	if got := c.CLI(); got.Path != `D:\b\ghostprotocol.exe` || !got.Exists {
+		t.Fatalf("unexpected final CLI: %+v", got)
 	}
 }

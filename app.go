@@ -9,6 +9,8 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -40,6 +42,7 @@ type AppState struct {
 	GrantedScopes     []string                  `json:"grantedScopes,omitempty"`
 	CharacterMismatch bool                      `json:"characterMismatch"`
 	MinimizeToTray    bool                      `json:"minimizeToTray"`
+	CLIEnvOverride    bool                      `json:"cliEnvOverride"`
 	Sync              syncer.Status             `json:"sync"`
 	Update            updater.Status            `json:"update"`
 }
@@ -69,24 +72,29 @@ type App struct {
 	sync     *syncer.Syncer
 	updater  *updater.Updater
 
-	mu           sync.Mutex
-	ctx          context.Context
-	loopStop     context.CancelFunc
-	sigStop      func()
-	iconCleanup  func()
-	trayHandle   *tray.Handle
-	trayActive   bool
-	quitting     bool
-	connected    bool
-	authBusy     bool
-	authError    string
-	account      *arsenal.AccountCharacter
-	emitFn       func(event string, data any)
-	startTrayFn  func(tray.Options) (*tray.Handle, error)
-	hideWindowFn func()
-	showWindowFn func()
-	quitFn       func()
-	exitFn       func(int)
+	mu               sync.Mutex
+	prefsMu          sync.Mutex
+	ctx              context.Context
+	loopStop         context.CancelFunc
+	sigStop          func()
+	iconCleanup      func()
+	trayHandle       *tray.Handle
+	trayActive       bool
+	quitting         bool
+	connected        bool
+	authBusy         bool
+	authError        string
+	account          *arsenal.AccountCharacter
+	prefsPath        string
+	prefs            config.Preferences
+	proc             procwatch.Checker
+	emitFn           func(event string, data any)
+	startTrayFn      func(tray.Options) (*tray.Handle, error)
+	hideWindowFn     func()
+	showWindowFn     func()
+	quitFn           func()
+	exitFn           func(int)
+	openFileDialogFn func(runtime.OpenDialogOptions) (string, error)
 }
 
 // NewApp wires up production dependencies for the desktop GUI.
@@ -97,7 +105,10 @@ func NewApp(cfg config.Config) *App {
 		Store:  store,
 	})
 	apiClient := arsenal.NewClient(cfg.Origin, oauthMgr, nil)
-	cli := ghost.ResolveCLI(cfg.GhostCLI, cfg.Server)
+	prefsPath := config.DefaultPreferencesPath()
+	prefs := config.LoadPreferences(prefsPath)
+	proc := procwatch.NewOSChecker()
+	cli := resolveInitialCLI(cfg, &prefs, prefsPath, proc)
 	ghostClient := ghost.NewClient(cli, cfg.ProgramName, cfg.GhostScopes, ghost.ExecRunner{})
 	upd := updater.New(updater.Options{
 		Enabled:        cfg.AutoUpdate,
@@ -105,7 +116,10 @@ func NewApp(cfg config.Config) *App {
 		CurrentVersion: version.Version,
 		CheckInterval:  cfg.UpdateCheckInterval,
 	})
-	return newAppWithDeps(cfg, oauthMgr, apiClient, ghostClient, procwatch.NewOSChecker(), upd)
+	a := newAppWithDeps(cfg, oauthMgr, apiClient, ghostClient, proc, upd)
+	a.prefsPath = prefsPath
+	a.prefs = prefs
+	return a
 }
 
 func newAppWithDeps(
@@ -122,6 +136,7 @@ func newAppWithDeps(
 		api:         apiClient,
 		ghost:       ghostClient,
 		updater:     upd,
+		proc:        proc,
 		startTrayFn: tray.Start,
 	}
 	if upd != nil {
@@ -134,6 +149,7 @@ func newAppWithDeps(
 		Ghost:               ghostClient,
 		Arsenal:             apiClient,
 		Scopes:              oauthMgr,
+		ResolveClientCLI:    a.resolveClientCLI,
 		PollInterval:        cfg.PollInterval,
 		ClientCheckInterval: cfg.ClientCheckInterval,
 		OnStatus: func(_ syncer.Status) {
@@ -141,6 +157,71 @@ func newAppWithDeps(
 		},
 	})
 	return a
+}
+
+func resolveInitialCLI(cfg config.Config, prefs *config.Preferences, prefsPath string, proc procwatch.Checker) ghost.ResolvedCLI {
+	if strings.TrimSpace(cfg.GhostCLI) != "" {
+		return ghost.ResolveCLI(cfg.GhostCLI, cfg.Server)
+	}
+	if prefs != nil && prefs.GhostCLI != "" && regularFileExists(prefs.GhostCLI) {
+		return ghost.ResolveCLI(prefs.GhostCLI, cfg.Server)
+	}
+	if det, ok := proc.(procwatch.ClientDetector); ok {
+		if running, exePath := det.DetectClient(); running && exePath != "" {
+			if cli, found := ghost.ResolveCLIFromClientExe(exePath, cfg.Server); found {
+				if prefs != nil && prefs.DetectedGhostCLI != cli.Path {
+					prefs.DetectedGhostCLI = cli.Path
+					savePrefsBestEffort(prefsPath, *prefs)
+				}
+				return cli
+			}
+		}
+	}
+	if prefs != nil && prefs.DetectedGhostCLI != "" && regularFileExists(prefs.DetectedGhostCLI) {
+		cli := ghost.ResolveCLI(prefs.DetectedGhostCLI, cfg.Server)
+		cli.Explicit = false
+		return cli
+	}
+	return ghost.ResolveCLI("", cfg.Server)
+}
+
+func regularFileExists(path string) bool {
+	st, err := os.Stat(strings.TrimSpace(path))
+	return err == nil && !st.IsDir()
+}
+
+func savePrefsBestEffort(path string, prefs config.Preferences) {
+	if path == "" {
+		return
+	}
+	if err := config.SavePreferences(path, prefs); err != nil {
+		log.Printf("WARN save preferences %q: %v", path, err)
+	}
+}
+
+func (a *App) resolveClientCLI(clientExePath string) (ghost.ResolvedCLI, bool) {
+	if strings.TrimSpace(a.cfg.GhostCLI) != "" {
+		return a.ghost.CLI(), false
+	}
+	current := a.ghost.CLI()
+	if current.Explicit && current.Exists {
+		return current, false
+	}
+	resolved, ok := ghost.ResolveCLIFromClientExe(clientExePath, a.cfg.Server)
+	if !ok {
+		return current, false
+	}
+	if resolved.Path == current.Path && current.Exists {
+		return current, false
+	}
+	a.ghost.SetCLI(resolved)
+	a.prefsMu.Lock()
+	if a.prefs.DetectedGhostCLI != resolved.Path {
+		a.prefs.DetectedGhostCLI = resolved.Path
+		savePrefsBestEffort(a.prefsPath, a.prefs)
+	}
+	a.prefsMu.Unlock()
+	return resolved, true
 }
 
 // startup is called by Wails when the application starts.
@@ -170,6 +251,11 @@ func (a *App) startup(ctx context.Context) {
 	if a.quitFn == nil {
 		a.quitFn = func() {
 			runtime.Quit(ctx)
+		}
+	}
+	if a.openFileDialogFn == nil {
+		a.openFileDialogFn = func(opts runtime.OpenDialogOptions) (string, error) {
+			return runtime.OpenFileDialog(ctx, opts)
 		}
 	}
 	startTray := a.startTrayFn
@@ -374,6 +460,7 @@ func (a *App) GetState() AppState {
 		GrantedScopes:     a.oauthMgr.GrantedScopes(),
 		CharacterMismatch: mismatch,
 		MinimizeToTray:    a.cfg.MinimizeToTray && a.trayActive,
+		CLIEnvOverride:    strings.TrimSpace(a.cfg.GhostCLI) != "",
 		Sync:              syncSt,
 		Update:            updSt,
 	}
@@ -507,6 +594,120 @@ func (a *App) SyncNow() AppState {
 	a.sync.SyncOnce(ctx)
 	a.emitState()
 	return a.GetState()
+}
+
+// ChooseGhostCLI opens a native cross-platform file picker to select the GhostProtocol executable.
+func (a *App) ChooseGhostCLI() (AppState, error) {
+	a.mu.Lock()
+	openFn := a.openFileDialogFn
+	a.mu.Unlock()
+	if openFn == nil {
+		return a.GetState(), errors.New("file picker unavailable before application startup")
+	}
+
+	opts := runtime.OpenDialogOptions{
+		Title:                      "Select GhostProtocol Executable",
+		ShowHiddenFiles:            true,
+		TreatPackagesAsDirectories: true,
+	}
+	if curPath := strings.TrimSpace(a.ghost.CLI().Path); curPath != "" {
+		dir := filepath.Dir(curPath)
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			opts.DefaultDirectory = dir
+		}
+	}
+	if goruntime.GOOS == "windows" {
+		opts.Filters = []runtime.FileFilter{
+			{DisplayName: "Executables (*.exe)", Pattern: "*.exe"},
+			{DisplayName: "All Files (*.*)", Pattern: "*.*"},
+		}
+	}
+
+	selected, err := openFn(opts)
+	if err != nil {
+		return a.GetState(), err
+	}
+	if strings.TrimSpace(selected) == "" {
+		return a.GetState(), nil
+	}
+	return a.SetGhostCLI(selected)
+}
+
+// SetGhostCLI validates and persists an explicit GhostProtocol executable path in local preferences.
+func (a *App) SetGhostCLI(path string) (AppState, error) {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return a.GetState(), errors.New("GhostProtocol executable path is required")
+	}
+	st, err := os.Stat(trimmed)
+	if err != nil {
+		return a.GetState(), fmt.Errorf("cannot access %q: %w", trimmed, err)
+	}
+	if st.IsDir() {
+		return a.GetState(), fmt.Errorf("%q is a directory, not an executable", trimmed)
+	}
+
+	cli := ghost.ResolveCLI(trimmed, a.cfg.Server)
+
+	a.prefsMu.Lock()
+	prev := a.prefs
+	a.prefs.GhostCLI = cli.Path
+	saveErr := config.SavePreferences(a.prefsPath, a.prefs)
+	if saveErr != nil {
+		a.prefs = prev
+	}
+	a.prefsMu.Unlock()
+	if saveErr != nil {
+		return a.GetState(), fmt.Errorf("save preferences: %w", saveErr)
+	}
+
+	a.ghost.SetCLI(cli)
+	a.sync.RefreshCLI(cli)
+	a.emitState()
+	return a.GetState(), nil
+}
+
+// ResetGhostCLI clears any saved GhostProtocol executable preference and re-runs auto-detection.
+func (a *App) ResetGhostCLI() (AppState, error) {
+	a.prefsMu.Lock()
+	prev := a.prefs
+	a.prefs.GhostCLI = ""
+	a.prefs.DetectedGhostCLI = ""
+	saveErr := config.SavePreferences(a.prefsPath, a.prefs)
+	if saveErr != nil {
+		a.prefs = prev
+	}
+	a.prefsMu.Unlock()
+	if saveErr != nil {
+		return a.GetState(), fmt.Errorf("save preferences: %w", saveErr)
+	}
+
+	var cli ghost.ResolvedCLI
+	if strings.TrimSpace(a.cfg.GhostCLI) != "" {
+		cli = ghost.ResolveCLI(a.cfg.GhostCLI, a.cfg.Server)
+	} else {
+		foundFromClient := false
+		if det, ok := a.proc.(procwatch.ClientDetector); ok {
+			if running, exePath := det.DetectClient(); running && exePath != "" {
+				if resolved, ok := ghost.ResolveCLIFromClientExe(exePath, a.cfg.Server); ok {
+					cli = resolved
+					foundFromClient = true
+					a.prefsMu.Lock()
+					a.prefs.DetectedGhostCLI = cli.Path
+					savePrefsBestEffort(a.prefsPath, a.prefs)
+					a.prefsMu.Unlock()
+				}
+			}
+		}
+		if !foundFromClient {
+			cli = ghost.ResolveCLI("", a.cfg.Server)
+		}
+	}
+
+	a.ghost.SetCLI(cli)
+	a.sync.RefreshCLI(cli)
+	a.emitState()
+	return a.GetState(), nil
 }
 
 // GetFittingCatalog returns the embedded Stillness static part and module catalog JSON

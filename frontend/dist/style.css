@@ -226,6 +226,24 @@ body {
   align-items: center;
 }
 
+.cli-row {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.cli-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+.cli-missing {
+  color: var(--warn);
+}
+
 .status-line {
   margin: 0 0 8px;
   font-family: var(--font-mono);

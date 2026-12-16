@@ -52,6 +52,7 @@ type Status struct {
 	ClientRunning      bool               `json:"clientRunning"`
 	CLIPath            string             `json:"cliPath"`
 	CLIExists          bool               `json:"cliExists"`
+	CLIExplicit        bool               `json:"cliExplicit"`
 	Server             string             `json:"server"`
 	GameClients        []ghost.GameClient `json:"gameClients"`
 	SelectedCharacter  string             `json:"selectedCharacter"`
@@ -80,6 +81,7 @@ type Options struct {
 	Ghost               GhostSource
 	Arsenal             ArsenalTarget
 	Scopes              ScopeChecker
+	ResolveClientCLI    func(clientExePath string) (ghost.ResolvedCLI, bool)
 	PollInterval        time.Duration
 	ClientCheckInterval time.Duration
 	OnStatus            func(Status)
@@ -88,14 +90,15 @@ type Options struct {
 
 // Syncer runs low-frequency background sync only while EVE Frontier (exefile.exe) is open.
 type Syncer struct {
-	proc          procwatch.Checker
-	ghost         GhostSource
-	arsenal       ArsenalTarget
-	scopes        ScopeChecker
-	pollInterval  time.Duration
-	checkInterval time.Duration
-	onStatus      func(Status)
-	now           func() time.Time
+	proc             procwatch.Checker
+	ghost            GhostSource
+	arsenal          ArsenalTarget
+	scopes           ScopeChecker
+	resolveClientCLI func(clientExePath string) (ghost.ResolvedCLI, bool)
+	pollInterval     time.Duration
+	checkInterval    time.Duration
+	onStatus         func(Status)
+	now              func() time.Time
 
 	mu                sync.Mutex
 	stepMu            sync.Mutex
@@ -129,18 +132,20 @@ func New(opts Options) *Syncer {
 	}
 	cli := opts.Ghost.CLI()
 	return &Syncer{
-		proc:          opts.ProcChecker,
-		ghost:         opts.Ghost,
-		arsenal:       opts.Arsenal,
-		scopes:        opts.Scopes,
-		pollInterval:  poll,
-		checkInterval: check,
-		onStatus:      opts.OnStatus,
-		now:           nowFn,
+		proc:             opts.ProcChecker,
+		ghost:            opts.Ghost,
+		arsenal:          opts.Arsenal,
+		scopes:           opts.Scopes,
+		resolveClientCLI: opts.ResolveClientCLI,
+		pollInterval:     poll,
+		checkInterval:    check,
+		onStatus:         opts.OnStatus,
+		now:              nowFn,
 		status: Status{
-			CLIPath:   cli.Path,
-			CLIExists: cli.Exists,
-			Server:    cli.Server,
+			CLIPath:     cli.Path,
+			CLIExists:   cli.Exists,
+			CLIExplicit: cli.Explicit,
+			Server:      cli.Server,
 		},
 		knownSystemsBySid: make(map[string]string),
 		knownSystemsByNm:  make(map[string]string),
@@ -214,6 +219,26 @@ func (s *Syncer) SetPaused(paused bool) {
 	}
 }
 
+// RefreshCLI updates the displayed CLI status (e.g. after user selection or reset) and triggers a check.
+func (s *Syncer) RefreshCLI(cli ghost.ResolvedCLI) {
+	s.mu.Lock()
+	s.applyCLIStatusLocked(cli)
+	st := s.copyStatusLocked()
+	s.mu.Unlock()
+	s.emit(st)
+	s.TriggerNow()
+}
+
+func (s *Syncer) applyCLIStatusLocked(cli ghost.ResolvedCLI) {
+	s.status.CLIPath = cli.Path
+	s.status.CLIExists = cli.Exists
+	s.status.CLIExplicit = cli.Explicit
+	s.status.Server = cli.Server
+	if cli.Exists && strings.Contains(s.status.LastError, "GhostProtocol CLI not found") {
+		s.status.LastError = ""
+	}
+}
+
 // TriggerNow schedules an immediate check/sync pass if the loop is running.
 func (s *Syncer) TriggerNow() {
 	select {
@@ -252,7 +277,21 @@ func (s *Syncer) step(ctx context.Context, force bool) {
 	}
 	defer s.stepMu.Unlock()
 
-	running := s.proc.IsClientRunning()
+	var running bool
+	var clientExePath string
+	if det, ok := s.proc.(procwatch.ClientDetector); ok {
+		running, clientExePath = det.DetectClient()
+	} else {
+		running = s.proc.IsClientRunning()
+	}
+
+	if running && clientExePath != "" && s.resolveClientCLI != nil {
+		if cli, changed := s.resolveClientCLI(clientExePath); changed {
+			s.mu.Lock()
+			s.applyCLIStatusLocked(cli)
+			s.mu.Unlock()
+		}
+	}
 
 	s.mu.Lock()
 	s.status.ClientRunning = running

@@ -191,6 +191,35 @@
       clientEl.classList.add("muted");
     }
 
+    const cliPathEl = el("cli-path-value");
+    if (cliPathEl) {
+      if (sync.cliExists && sync.cliPath) {
+        cliPathEl.textContent = sync.cliPath;
+        cliPathEl.title = state.cliEnvOverride
+          ? `${sync.cliPath} (overridden by GHOSTPROTOCOL_CLI)`
+          : sync.cliPath;
+        cliPathEl.classList.remove("muted", "cli-missing");
+      } else {
+        cliPathEl.textContent = sync.cliPath
+          ? `Not found (${sync.cliPath})`
+          : "Not found (click Browse…)";
+        cliPathEl.title = sync.cliPath || "";
+        cliPathEl.classList.remove("muted");
+        cliPathEl.classList.add("cli-missing");
+      }
+    }
+    const btnChooseCli = el("btn-choose-cli");
+    if (btnChooseCli) {
+      btnChooseCli.disabled = !!state.cliEnvOverride;
+      btnChooseCli.title = state.cliEnvOverride
+        ? "Overridden by GHOSTPROTOCOL_CLI environment variable"
+        : "Select the GhostProtocol executable";
+    }
+    const btnResetCli = el("btn-reset-cli");
+    if (btnResetCli) {
+      btnResetCli.hidden = !(sync.cliExplicit && !state.cliEnvOverride);
+    }
+
     const sel = el("game-char-select");
     const ghostHelpEl = el("ghost-enable-help");
     const clients = sync.gameClients || [];
@@ -307,6 +336,32 @@
     el("game-char-select").addEventListener("change", async (e) => {
       const st = await api().SelectGameCharacter(e.target.value);
       render(st);
+    });
+
+    el("btn-choose-cli").addEventListener("click", async () => {
+      const btn = el("btn-choose-cli");
+      btn.disabled = true;
+      try {
+        const st = await api().ChooseGhostCLI();
+        render(st);
+      } catch (err) {
+        setAlert(el("sync-error"), "Failed to select GhostProtocol CLI: " + err, "error");
+      } finally {
+        btn.disabled = !!(latestState && latestState.cliEnvOverride);
+      }
+    });
+
+    el("btn-reset-cli").addEventListener("click", async () => {
+      const btn = el("btn-reset-cli");
+      btn.disabled = true;
+      try {
+        const st = await api().ResetGhostCLI();
+        render(st);
+      } catch (err) {
+        setAlert(el("sync-error"), "Failed to reset GhostProtocol CLI: " + err, "error");
+      } finally {
+        btn.disabled = false;
+      }
     });
 
     el("btn-pair").addEventListener("click", async () => {

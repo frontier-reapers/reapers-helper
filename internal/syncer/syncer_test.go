@@ -268,3 +268,58 @@ func TestSyncerSurveysSurroundingSystemsAndCachesNeighbors(t *testing.T) {
 		t.Fatalf("expected +1 updated survey for newly visited neighbor, got status=%d created=%d", st.SurveysSynced, ar.createdSurv)
 	}
 }
+
+type fakeDetector struct {
+	running bool
+	exePath string
+}
+
+func (d *fakeDetector) IsClientRunning() bool { return d.running }
+func (d *fakeDetector) DetectClient() (bool, string) {
+	return d.running, d.exePath
+}
+
+func TestSyncerResolveClientCLIAndRefreshCLI(t *testing.T) {
+	det := &fakeDetector{
+		running: true,
+		exePath: `F:\Games\CCP\EVE Frontier\liminality\bin64\exefile.exe`,
+	}
+	gh := &fakeGhost{
+		clients: []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: false}},
+	}
+	var resolvedFrom string
+	s := New(Options{
+		ProcChecker: det,
+		Ghost:       gh,
+		Arsenal:     &fakeArsenal{},
+		Scopes:      fakeScopes{},
+		ResolveClientCLI: func(exePath string) (ghost.ResolvedCLI, bool) {
+			resolvedFrom = exePath
+			return ghost.ResolvedCLI{
+				Path:     `F:\Games\CCP\EVE Frontier\liminality\bin64\ghostprotocol.exe`,
+				Exists:   true,
+				Explicit: false,
+				Server:   "liminality",
+			}, true
+		},
+	})
+
+	st := s.SyncOnce(context.Background())
+	if resolvedFrom != det.exePath {
+		t.Fatalf("ResolveClientCLI called with %q, want %q", resolvedFrom, det.exePath)
+	}
+	if !st.CLIExists || st.CLIPath != `F:\Games\CCP\EVE Frontier\liminality\bin64\ghostprotocol.exe` || st.Server != "liminality" {
+		t.Fatalf("unexpected CLI status after DetectClient: %+v", st)
+	}
+
+	s.RefreshCLI(ghost.ResolvedCLI{
+		Path:     `G:\Custom\ghostprotocol.exe`,
+		Exists:   true,
+		Explicit: true,
+		Server:   "stillness",
+	})
+	st2 := s.Status()
+	if !st2.CLIExplicit || st2.CLIPath != `G:\Custom\ghostprotocol.exe` || st2.Server != "stillness" {
+		t.Fatalf("unexpected status after RefreshCLI: %+v", st2)
+	}
+}

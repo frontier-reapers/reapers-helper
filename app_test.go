@@ -6,8 +6,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"github.com/frontier-reapers/reapers-helper/internal/arsenal"
 	"github.com/frontier-reapers/reapers-helper/internal/config"
@@ -277,5 +280,88 @@ func TestAppSignalTriggersQuitInsteadOfMinimizeToTray(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("watchSignals did not exit on context cancel")
+	}
+}
+
+func TestAppChooseAndResetGhostCLI(t *testing.T) {
+	tmp := t.TempDir()
+	fakeCLI := filepath.Join(tmp, "liminality", "bin64", "ghostprotocol.exe")
+	if err := os.MkdirAll(filepath.Dir(fakeCLI), 0o755); err != nil {
+		t.Fatalf("mkdir fake cli dir: %v", err)
+	}
+	if err := os.WriteFile(fakeCLI, []byte("stub"), 0o600); err != nil {
+		t.Fatalf("write fake cli: %v", err)
+	}
+	prefsPath := filepath.Join(tmp, "preferences.json")
+
+	store := keychain.NewMemoryStore()
+	cfg := config.Config{
+		Origin:              "https://arsenal.reapers.win",
+		ProgramName:         "reapers-helper",
+		GhostScopes:         "observe",
+		Server:              "stillness",
+		PollInterval:        30 * time.Second,
+		ClientCheckInterval: 10 * time.Second,
+	}
+	oauthMgr := oauth.NewManager(oauth.Options{Origin: cfg.Origin, Store: store})
+	apiClient := arsenal.NewClient(cfg.Origin, oauthMgr, nil)
+	ghostClient := ghost.NewClient(ghost.ResolvedCLI{Path: "/missing/ghostprotocol", Exists: false, Server: "stillness"}, "reapers-helper", "observe", stubRunner{})
+
+	app := newAppWithDeps(cfg, oauthMgr, apiClient, ghostClient, stubProc(false), nil)
+	app.prefsPath = prefsPath
+	app.emitFn = func(string, any) {}
+
+	// 1. Cancel dialog keeps state unchanged.
+	app.openFileDialogFn = func(runtime.OpenDialogOptions) (string, error) {
+		return "", nil
+	}
+	st, err := app.ChooseGhostCLI()
+	if err != nil {
+		t.Fatalf("ChooseGhostCLI cancel error: %v", err)
+	}
+	if st.Sync.CLIExists || st.Sync.CLIExplicit {
+		t.Fatalf("expected unchanged CLI after cancel, got %+v", st.Sync)
+	}
+
+	// 2. Selecting a valid file persists preference and updates state.
+	var seenOpts runtime.OpenDialogOptions
+	app.openFileDialogFn = func(opts runtime.OpenDialogOptions) (string, error) {
+		seenOpts = opts
+		return fakeCLI, nil
+	}
+	st, err = app.ChooseGhostCLI()
+	if err != nil {
+		t.Fatalf("ChooseGhostCLI select error: %v", err)
+	}
+	if seenOpts.Title == "" || !seenOpts.TreatPackagesAsDirectories {
+		t.Fatalf("unexpected dialog options: %+v", seenOpts)
+	}
+	if !st.Sync.CLIExists || !st.Sync.CLIExplicit || st.Sync.CLIPath != fakeCLI || st.Sync.Server != "liminality" {
+		t.Fatalf("unexpected state after ChooseGhostCLI: %+v", st.Sync)
+	}
+	saved := config.LoadPreferences(prefsPath)
+	if saved.GhostCLI != fakeCLI {
+		t.Fatalf("saved preferences GhostCLI = %q, want %q", saved.GhostCLI, fakeCLI)
+	}
+
+	// 3. Reject directory or missing path.
+	if _, err := app.SetGhostCLI(filepath.Dir(fakeCLI)); err == nil {
+		t.Fatalf("expected error when selecting a directory")
+	}
+	if _, err := app.SetGhostCLI(filepath.Join(tmp, "does-not-exist.exe")); err == nil {
+		t.Fatalf("expected error when selecting a missing file")
+	}
+
+	// 4. Reset clears explicit preference and updates state.
+	st, err = app.ResetGhostCLI()
+	if err != nil {
+		t.Fatalf("ResetGhostCLI error: %v", err)
+	}
+	if st.Sync.CLIExplicit {
+		t.Fatalf("expected CLIExplicit == false after reset, got %+v", st.Sync)
+	}
+	afterReset := config.LoadPreferences(prefsPath)
+	if afterReset.GhostCLI != "" || afterReset.DetectedGhostCLI != "" {
+		t.Fatalf("expected preferences cleared on reset, got %+v", afterReset)
 	}
 }

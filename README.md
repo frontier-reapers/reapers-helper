@@ -78,7 +78,7 @@ Reapers Helper reads ship and star-map telemetry exclusively through the local `
 3. Navigate to **Ghost Protocol**.
 4. Enable **Allow External Programs**.
 
-> If you play on a non-default server directory or have `ghostprotocol` installed in a custom path, set `EVE_FRONTIER_SERVER` (`stillness` by default, or `liminality`) or `GHOSTPROTOCOL_CLI` before launching Reapers Helper.
+> Reapers Helper automatically discovers `ghostprotocol` from the running EVE Frontier process (`exefile.exe`) when open, scans fixed Windows drives (`[C-Z]:\CCP\EVE Frontier\` and `[C-Z]:\Games\CCP\EVE Frontier\`), and lets you click **Browse…** in **Connection & Identity -> GhostProtocol CLI** to pick a custom executable path (persisted in `preferences.json` under your OS user config directory). You can still set `EVE_FRONTIER_SERVER` (`stillness` by default, or `liminality`) or `GHOSTPROTOCOL_CLI` to override discovery.
 
 ### 3. Sign In & Pair
 
@@ -100,7 +100,7 @@ Reapers Helper reads ship and star-map telemetry exclusively through the local `
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `REAPERS_ARSENAL_ORIGIN` | `https://arsenal.reapers.win` | Reapers Arsenal origin (`https://` required; `http://` allowed only for loopback dev hosts). |
-| `GHOSTPROTOCOL_CLI` | Auto-detected | Explicit path to `ghostprotocol.exe` / `ghostprotocol`. |
+| `GHOSTPROTOCOL_CLI` | Auto-detected | Explicit path override to `ghostprotocol.exe` / `ghostprotocol` (takes precedence over `preferences.json` and auto-detection). |
 | `WINEPREFIX` | Auto-detected (Linux) | Wine/Lutris/Proton prefix containing EVE Frontier (`drive_c/CCP/EVE Frontier/...`). |
 | `REAPERS_HELPER_WINE` | Auto-detected (Linux) | Explicit Wine/Proton `wine` binary to invoke `ghostprotocol.exe` (overrides live `wineserver`/GE-Proton detection). |
 | `EVE_FRONTIER_SERVER` | `stillness` | EVE Frontier server directory (`stillness` or `liminality`). |
