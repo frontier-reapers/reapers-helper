@@ -40,6 +40,7 @@ func (r ExecRunner) Run(ctx context.Context, name string, args []string, stdin [
 // RunWithEnv executes the target binary with optional extra environment variables and stdin bytes.
 func (ExecRunner) RunWithEnv(ctx context.Context, name string, args []string, env []string, stdin []byte) ([]byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	hideWindow(cmd)
 	if len(env) > 0 {
 		cmd.Env = mergeEnv(os.Environ(), env)
 	}
