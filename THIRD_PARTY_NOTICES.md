@@ -1,5 +1,9 @@
 # Third-Party Notices
 
+## go-ghostprotocol
+
+`github.com/frontier-reapers/go-ghostprotocol` is licensed under the MIT License (Copyright © 2026 Frontier Reapers Contributors).
+
 ## EVE Frontier Static Game Data
 
 `internal/fitting/catalog.json` contains static ship part and module data gathered from the EVE Frontier Alpha Client. This data is subject to change dramatically across builds, is excluded from this repository's MIT License, and all copyright is reserved to Fenris Creations.

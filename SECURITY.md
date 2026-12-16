@@ -13,4 +13,8 @@ Only the latest release on `main` receives security fixes.
 
 ## Reporting a Vulnerability
 
-Please do not open public GitHub issues for security vulnerabilities. Report vulnerabilities privately via GitHub Security Advisories on `frontier-reapers/reapers-helper`, including reproduction steps and impact.
+Please do not open public GitHub issues for security vulnerabilities. Report vulnerabilities privately via GitHub Security Advisories on `frontier-reapers/reapers-helper`:
+
+- **Report privately:** https://github.com/frontier-reapers/reapers-helper/security/advisories/new
+
+Include reproduction steps, affected version or commit SHA, and potential impact.

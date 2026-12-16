@@ -3,6 +3,7 @@ module github.com/frontier-reapers/reapers-helper
 go 1.26.0
 
 require (
+	github.com/frontier-reapers/go-ghostprotocol v0.1.0
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/wailsapp/wails/v2 v2.17.2
 	github.com/zalando/go-keyring v0.2.9

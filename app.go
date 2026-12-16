@@ -18,13 +18,13 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"github.com/frontier-reapers/go-ghostprotocol/procwatch"
 	"github.com/frontier-reapers/reapers-helper/internal/arsenal"
 	"github.com/frontier-reapers/reapers-helper/internal/config"
 	"github.com/frontier-reapers/reapers-helper/internal/fitting"
 	"github.com/frontier-reapers/reapers-helper/internal/ghost"
 	"github.com/frontier-reapers/reapers-helper/internal/keychain"
 	"github.com/frontier-reapers/reapers-helper/internal/oauth"
-	"github.com/frontier-reapers/reapers-helper/internal/procwatch"
 	"github.com/frontier-reapers/reapers-helper/internal/syncer"
 	"github.com/frontier-reapers/reapers-helper/internal/tray"
 	"github.com/frontier-reapers/reapers-helper/internal/updater"

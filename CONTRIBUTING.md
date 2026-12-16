@@ -16,13 +16,13 @@ go test -race ./...
 go vet ./...
 ```
 
-Install the Git hook once per clone with [pre-commit](https://pre-commit.com/#install), Go, and Bash (Git Bash on Windows) on your PATH:
+Install the Git hook once per clone with [pre-commit](https://pre-commit.com/#install) and Go on your PATH:
 
 ```bash
 pre-commit install
 pre-commit run --all-files
 ```
 
-The hook runs `go test -count=1 ./...`, `go vet ./...`, and a pinned `govulncheck` scan of the full Go module graph. The scan uses Go 1.27.5 or a newer toolchain selected by Go, and may need network access to download the toolchain, scanner, or vulnerability data.
+The hook runs Gitleaks secret scanning, `go test -count=1 ./...`, `go vet ./...`, and a pinned `govulncheck` scan of the full Go module graph. The scan uses Go 1.27.5 or a newer toolchain selected by Go, and may need network access to download the toolchain, scanner, or vulnerability data.
 
 Sign commits and use Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`).

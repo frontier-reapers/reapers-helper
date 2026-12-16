@@ -15,10 +15,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/frontier-reapers/go-ghostprotocol/procwatch"
 	"github.com/frontier-reapers/reapers-helper/internal/arsenal"
 	"github.com/frontier-reapers/reapers-helper/internal/ghost"
 	"github.com/frontier-reapers/reapers-helper/internal/killmail"
-	"github.com/frontier-reapers/reapers-helper/internal/procwatch"
 )
 
 // Default failure-handling parameters for GhostProtocol / sync backoff and circuit breaking.
