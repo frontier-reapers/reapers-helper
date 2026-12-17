@@ -99,6 +99,7 @@ func (g *fakeGhost) ListKillReports(context.Context, string, string) (map[string
 type fakeArsenal struct {
 	systems     []arsenal.GraphSystem
 	conns       []arsenal.GraphConnection
+	surveyErr   error
 	createdSys  int
 	createdSurv int
 	createdConn int
@@ -139,6 +140,9 @@ func (a *fakeArsenal) CreateSystems(_ context.Context, _ arsenal.WorldFence, sys
 
 func (a *fakeArsenal) SubmitSystemSurvey(context.Context, arsenal.WorldFence, string, arsenal.SystemSurveyRequest, string) error {
 	a.createdSurv++
+	if a.surveyErr != nil {
+		return a.surveyErr
+	}
 	return nil
 }
 
@@ -556,4 +560,93 @@ func TestSyncerRunExecutesBackoffRetriesAndStopsAtCircuitOpen(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Run did not exit on cancel")
 	}
+}
+
+func TestSyncerSurveyErrorIncludesSystemContextAndPreservesWorldChanged(t *testing.T) {
+	t.Run("surfaces system identity and APIError payload in LastError", func(t *testing.T) {
+		proc := &fakeProc{running: true}
+		infest := 99
+		gh := &fakeGhost{
+			clients: []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+			known: &ghost.KnownSystemsResult{
+				Here: ghost.KnownSystem{ID: "30000001", Name: "SYS|001", Region: "RegA"},
+			},
+			smap: &ghost.SystemMapData{SolarSystemID: "30000001", InfestationIndex: &infest},
+		}
+		ars := &fakeArsenal{
+			systems: []arsenal.GraphSystem{{ID: "rec-1", SolarSystemID: "30000001", Name: "SYS|001"}},
+			surveyErr: &arsenal.APIError{
+				StatusCode:  400,
+				Code:        "invalid_infestation_index",
+				Raw:         `{"error":"invalid_infestation_index"}`,
+				Method:      "POST",
+				Path:        "/api/systems/rec-1/surveys",
+				RequestBody: `{"infestation_index":99,"region_name":"RegA"}`,
+			},
+		}
+		s := New(Options{
+			ProcChecker: proc,
+			Ghost:       gh,
+			Arsenal:     ars,
+			Scopes:      fakeScopes{"map:read": true, "map:write": true},
+		})
+		s.SetAuthenticated(true, "Reaper One")
+
+		st := s.SyncOnce(context.Background())
+		for _, substr := range []string{
+			"survey SYS|001 (30000001)",
+			"invalid_infestation_index",
+			"[POST /api/systems/rec-1/surveys]",
+			`{"infestation_index":99,"region_name":"RegA"}`,
+		} {
+			if !strings.Contains(st.LastError, substr) {
+				t.Errorf("LastError %q missing %q", st.LastError, substr)
+			}
+		}
+	})
+
+	t.Run("preserves IsWorldChanged detection across wrapped survey error", func(t *testing.T) {
+		proc := &fakeProc{running: true}
+		infest := 1
+		gh := &fakeGhost{
+			clients: []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+			known: &ghost.KnownSystemsResult{
+				Here: ghost.KnownSystem{ID: "30000001", Name: "SYS|001"},
+				Systems: []ghost.KnownSystem{
+					{ID: "30000002", Name: "SYS|002"},
+					{ID: "30000003", Name: "SYS|003"},
+				},
+			},
+			smap: &ghost.SystemMapData{InfestationIndex: &infest},
+		}
+		ars := &fakeArsenal{
+			systems: []arsenal.GraphSystem{
+				{ID: "rec-1", SolarSystemID: "30000001", Name: "SYS|001"},
+				{ID: "rec-2", SolarSystemID: "30000002", Name: "SYS|002"},
+				{ID: "rec-3", SolarSystemID: "30000003", Name: "SYS|003"},
+			},
+			surveyErr: &arsenal.APIError{
+				StatusCode: 409,
+				Code:       "world_changed",
+				Raw:        `{"error":"world_changed"}`,
+				Method:     "POST",
+				Path:       "/api/systems/rec-1/surveys",
+			},
+		}
+		s := New(Options{
+			ProcChecker: proc,
+			Ghost:       gh,
+			Arsenal:     ars,
+			Scopes:      fakeScopes{"map:read": true, "map:write": true},
+		})
+		s.SetAuthenticated(true, "Reaper One")
+
+		st := s.SyncOnce(context.Background())
+		if ars.createdSurv != 1 {
+			t.Fatalf("expected survey loop to abort immediately on world_changed (1 call), got %d calls", ars.createdSurv)
+		}
+		if !strings.Contains(st.LastError, "world_changed") {
+			t.Errorf("expected LastError to mention world_changed, got %q", st.LastError)
+		}
+	})
 }

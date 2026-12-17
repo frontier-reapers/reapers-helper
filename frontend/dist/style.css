@@ -435,6 +435,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   background: var(--surface-alt);
   font-size: 12px;
   margin-bottom: 8px;
+  overflow-wrap: anywhere;
 }
 
 .alert-error {

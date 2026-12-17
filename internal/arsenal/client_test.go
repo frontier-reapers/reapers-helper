@@ -3,9 +3,12 @@ package arsenal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 type staticToken string
@@ -159,6 +162,145 @@ func TestWorldCatalogActiveWorldName(t *testing.T) {
 		}
 		if got := worlds.ActiveWorldName(); got != "" {
 			t.Fatalf("ActiveWorldName() = %q, want empty string", got)
+		}
+	})
+}
+
+func TestAPIErrorIncludesRequestPayloadAndEndpoint(t *testing.T) {
+	t.Run("includes endpoint and request payload on POST 400", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_infestation_index"}`))
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.URL, staticToken("tok-123"), srv.Client())
+		umbra := 0.42
+		infest := 99
+		region := "Outer"
+		req := SystemSurveyRequest{
+			CrudeUmbra:       &umbra,
+			InfestationIndex: &infest,
+			RegionName:       &region,
+		}
+		wantBodyBytes, err := json.Marshal(req)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		wantBody := string(wantBodyBytes)
+
+		err = c.SubmitSystemSurvey(context.Background(), WorldFence{WorldID: "stillness:c8", Version: 7}, "sys-1", req, "idem-survey")
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("expected *APIError, got %T: %v", err, err)
+		}
+		if apiErr.StatusCode != http.StatusBadRequest {
+			t.Fatalf("StatusCode = %d, want 400", apiErr.StatusCode)
+		}
+		if apiErr.Code != "invalid_infestation_index" {
+			t.Fatalf("Code = %q, want invalid_infestation_index", apiErr.Code)
+		}
+		if apiErr.Method != http.MethodPost {
+			t.Fatalf("Method = %q, want POST", apiErr.Method)
+		}
+		if apiErr.Path != "/api/systems/sys-1/surveys" {
+			t.Fatalf("Path = %q, want /api/systems/sys-1/surveys", apiErr.Path)
+		}
+		if apiErr.RequestBody != wantBody {
+			t.Fatalf("RequestBody = %q, want %q", apiErr.RequestBody, wantBody)
+		}
+
+		msg := err.Error()
+		for _, substr := range []string{
+			"reapers-arsenal API 400 (invalid_infestation_index)",
+			"[POST /api/systems/sys-1/surveys]",
+			`{"error":"invalid_infestation_index"}`,
+			"(payload: " + wantBody + ")",
+		} {
+			if !strings.Contains(msg, substr) {
+				t.Errorf("error string %q missing %q", msg, substr)
+			}
+		}
+	})
+
+	t.Run("GET request without body omits payload", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.URL, staticToken("tok-123"), srv.Client())
+		_, err := c.GetWorlds(context.Background())
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("expected *APIError, got %T: %v", err, err)
+		}
+		if apiErr.RequestBody != "" {
+			t.Fatalf("RequestBody = %q, want empty", apiErr.RequestBody)
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "[GET /api/worlds]") {
+			t.Errorf("error string %q missing [GET /api/worlds]", msg)
+		}
+		if strings.Contains(msg, "(payload:") {
+			t.Errorf("error string %q unexpectedly contains payload", msg)
+		}
+	})
+
+	t.Run("large multi-byte payload preserved on struct and rune-truncated in Error()", func(t *testing.T) {
+		longRegion := strings.Repeat("é", 1200)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_request"}`))
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.URL, staticToken("tok-123"), srv.Client())
+		err := c.SubmitSystemSurvey(context.Background(), WorldFence{WorldID: "w1", Version: 1}, "sys-2", SystemSurveyRequest{
+			RegionName: &longRegion,
+		}, "idem-long")
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("expected *APIError, got %T", err)
+		}
+		if !strings.Contains(apiErr.RequestBody, longRegion) {
+			t.Fatalf("expected full untruncated payload on APIError.RequestBody (len=%d)", len(apiErr.RequestBody))
+		}
+		msg := err.Error()
+		if !utf8.ValidString(msg) {
+			t.Fatalf("Error() produced invalid UTF-8: %q", msg)
+		}
+		idx := strings.Index(msg, "(payload: ")
+		if idx < 0 {
+			t.Fatalf("Error() missing (payload: ...): %q", msg)
+		}
+		payloadPart := strings.TrimSuffix(strings.TrimPrefix(msg[idx:], "(payload: "), ")")
+		if gotRunes := utf8.RuneCountInString(payloadPart); gotRunes != maxAPIErrorPayloadRunes+1 {
+			t.Fatalf("truncated payload rune count = %d, want %d (max + ellipsis)", gotRunes, maxAPIErrorPayloadRunes+1)
+		}
+		if !strings.HasSuffix(payloadPart, "…") {
+			t.Errorf("truncated payload %q missing trailing ellipsis", payloadPart)
+		}
+	})
+
+	t.Run("minimal APIError formatting omits empty brackets and payload", func(t *testing.T) {
+		e1 := (&APIError{StatusCode: 500}).Error()
+		if e1 != "reapers-arsenal API 500" {
+			t.Errorf("got %q, want %q", e1, "reapers-arsenal API 500")
+		}
+		e2 := (&APIError{StatusCode: 400, Code: "bad", Raw: "msg"}).Error()
+		if e2 != "reapers-arsenal API 400 (bad): msg" {
+			t.Errorf("got %q, want %q", e2, "reapers-arsenal API 400 (bad): msg")
 		}
 	})
 }

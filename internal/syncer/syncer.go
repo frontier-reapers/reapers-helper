@@ -910,7 +910,7 @@ func (s *Syncer) syncSystemSurvey(
 
 	idem := deterministicKey("survey", fence.WorldID, []string{recordID, sig})
 	if err := s.arsenal.SubmitSystemSurvey(ctx, fence, recordID, req, idem); err != nil {
-		return false, err
+		return false, fmt.Errorf("survey %s (%s): %w", entry.Name, entry.ID, err)
 	}
 	s.mu.Lock()
 	s.surveyedHashes[recordID] = sig

@@ -20,28 +20,51 @@ type TokenProvider interface {
 	AccessToken(ctx context.Context) (string, error)
 }
 
+const (
+	maxAPIErrorRawRunes     = 300
+	maxAPIErrorPayloadRunes = 1024
+)
+
 // APIError represents an HTTP error response from Reapers Arsenal.
 type APIError struct {
-	StatusCode int
-	Code       string
-	Raw        string
+	StatusCode  int
+	Code        string
+	Raw         string
+	Method      string
+	Path        string
+	RequestBody string
+}
+
+func truncateString(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes]) + "…"
 }
 
 func (e *APIError) Error() string {
-	detail := strings.TrimSpace(e.Raw)
-	if len(detail) > 300 {
-		detail = detail[:300] + "…"
-	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "reapers-arsenal API %d", e.StatusCode)
 	if e.Code != "" {
-		if detail != "" {
-			return fmt.Sprintf("reapers-arsenal API %d (%s): %s", e.StatusCode, e.Code, detail)
-		}
-		return fmt.Sprintf("reapers-arsenal API %d (%s)", e.StatusCode, e.Code)
+		fmt.Fprintf(&b, " (%s)", e.Code)
 	}
-	if detail != "" {
-		return fmt.Sprintf("reapers-arsenal API %d: %s", e.StatusCode, detail)
+	if e.Method != "" && e.Path != "" {
+		fmt.Fprintf(&b, " [%s %s]", e.Method, e.Path)
+	} else if e.Path != "" {
+		fmt.Fprintf(&b, " [%s]", e.Path)
 	}
-	return fmt.Sprintf("reapers-arsenal API %d", e.StatusCode)
+	if detail := truncateString(e.Raw, maxAPIErrorRawRunes); detail != "" {
+		fmt.Fprintf(&b, ": %s", detail)
+	}
+	if reqPayload := truncateString(e.RequestBody, maxAPIErrorPayloadRunes); reqPayload != "" {
+		fmt.Fprintf(&b, " (payload: %s)", reqPayload)
+	}
+	return b.String()
 }
 
 // IsUnauthorized reports whether the error is a 401 authentication failure.
@@ -485,12 +508,14 @@ func (c *Client) doJSON(ctx context.Context, method, path string, extraHeaders m
 	}
 
 	var bodyReader io.Reader
+	var reqBody string
 	if payload != nil {
-		raw, err := json.Marshal(payload)
+		rawReq, err := json.Marshal(payload)
 		if err != nil {
 			return fmt.Errorf("marshal request: %w", err)
 		}
-		bodyReader = bytes.NewReader(raw)
+		reqBody = string(rawReq)
+		bodyReader = bytes.NewReader(rawReq)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, c.origin+path, bodyReader)
@@ -522,9 +547,12 @@ func (c *Client) doJSON(ctx context.Context, method, path string, extraHeaders m
 		}
 		_ = json.Unmarshal(raw, &errEnv)
 		return &APIError{
-			StatusCode: resp.StatusCode,
-			Code:       errEnv.Error,
-			Raw:        strings.TrimSpace(string(raw)),
+			StatusCode:  resp.StatusCode,
+			Code:        errEnv.Error,
+			Raw:         strings.TrimSpace(string(raw)),
+			Method:      method,
+			Path:        path,
+			RequestBody: reqBody,
 		}
 	}
 	if out != nil && len(raw) > 0 {
