@@ -7,9 +7,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+)
+
+const (
+	maxSampleBytes  = 4000
+	maxSampleString = 200
 )
 
 // Candidate represents a normalized killmail ready for POST /api/killboard/v4/submissions.
@@ -18,121 +24,314 @@ type Candidate struct {
 	RawText   string
 }
 
+// Unmapped describes a kill report (or whole response) the converter could not map.
+// Sample is a size-bounded JSON rendering so the schema can be mapped later.
+type Unmapped struct {
+	Kind      string   `json:"kind,omitempty"`
+	Reason    string   `json:"reason"`
+	Fields    []string `json:"fields"`
+	Signature string   `json:"signature"`
+	Sample    string   `json:"sample"`
+}
+
+// Result is the detailed outcome of Extract.
+type Result struct {
+	Candidates []Candidate
+	Unmapped   []Unmapped
+}
+
+var containerKeys = []string{"reports", "kills", "losses", "items", "kill_reports"}
+
 // Extract inspects a `list_kill_reports` response map and returns submittable Carbon killmails
 // plus a count of reports skipped due to undocumented/incomplete fields.
 func Extract(resp map[string]any) (candidates []Candidate, skipped int) {
-	if resp == nil {
-		return nil, 0
-	}
-	var rows []any
-	for _, key := range []string{"reports", "kills", "losses", "items", "kill_reports"} {
-		if slice, ok := resp[key].([]any); ok {
-			rows = append(rows, slice...)
-		}
-	}
-	for _, item := range rows {
-		m, ok := item.(map[string]any)
-		if !ok {
-			skipped++
-			continue
-		}
-		if raw := firstString(m, "raw_text", "rawText", "carbon_text", "text"); raw != "" && strings.Contains(raw, "Victim:") {
-			candidates = append(candidates, Candidate{
-				DedupeKey: dedupeKey(firstString(m, "kill_id", "id"), raw),
-				RawText:   strings.TrimSpace(raw),
-			})
-			continue
-		}
-		carbon, ok := formatStructured(m)
-		if !ok {
-			skipped++
-			continue
-		}
-		candidates = append(candidates, Candidate{
-			DedupeKey: dedupeKey(firstString(m, "kill_id", "id"), carbon),
-			RawText:   carbon,
-		})
-	}
-	return candidates, skipped
+	res := ExtractDetailed(resp)
+	return res.Candidates, len(res.Unmapped)
 }
 
-func formatStructured(m map[string]any) (string, bool) {
-	ts := formatTimestamp(m["timestamp"], m["time"], m["occurred_at"])
-	victimName := nestedString(m, "victim", "name")
-	if victimName == "" {
-		victimName = firstString(m, "victim_name", "victim")
+// ExtractDetailed is Extract plus a description of every report that could not be mapped.
+func ExtractDetailed(resp map[string]any) Result {
+	var res Result
+	if resp == nil {
+		return res
 	}
-	ship := nestedString(m, "victim", "ship")
-	if ship == "" {
-		ship = firstString(m, "ship", "ship_name", "destroyed_ship")
+	rows, found := collectRows(resp)
+	if !found {
+		if len(resp) > 0 {
+			res.Unmapped = append(res.Unmapped, describe("unrecognized response container (no reports/kills/losses array)", resp))
+		}
+		return res
 	}
-	system := firstString(m, "system", "solar_system_name", "system_name")
-	if ts == "" || victimName == "" || ship == "" || system == "" {
-		return "", false
+	for _, item := range rows {
+		cand, unmapped := mapRow(item)
+		if unmapped != nil {
+			res.Unmapped = append(res.Unmapped, *unmapped)
+			continue
+		}
+		res.Candidates = append(res.Candidates, cand)
 	}
+	return res
+}
 
-	dmgTaken := nestedInt(m, "victim", "damage_taken")
-	if dmgTaken == 0 {
-		dmgTaken = intVal(m["damage_taken"])
+func collectRows(resp map[string]any) (rows []any, found bool) {
+	for _, key := range containerKeys {
+		if slice, ok := resp[key].([]any); ok {
+			rows = append(rows, slice...)
+			found = true
+		}
 	}
+	return rows, found
+}
 
-	attackers, _ := m["attackers"].([]any)
-	if len(attackers) == 0 {
-		attackers, _ = m["involved_parties"].([]any)
+func mapRow(item any) (Candidate, *Unmapped) {
+	m, ok := item.(map[string]any)
+	if !ok {
+		u := describe("report is not an object", item)
+		return Candidate{}, &u
 	}
-	if len(attackers) == 0 {
-		return "", false
+	if raw := firstString(m, "raw_text", "rawText", "carbon_text", "text"); raw != "" && strings.Contains(raw, "Victim:") {
+		return Candidate{DedupeKey: dedupeKey(firstString(m, "kill_id", "id"), raw), RawText: strings.TrimSpace(raw)}, nil
+	}
+	carbon, reason := formatStructured(m)
+	if reason != "" {
+		u := describe(reason, m)
+		return Candidate{}, &u
+	}
+	return Candidate{DedupeKey: dedupeKey(firstString(m, "kill_id", "id"), carbon), RawText: carbon}, nil
+}
+
+func describe(reason string, v any) Unmapped {
+	fields := topLevelFields(v)
+	sum := sha256.Sum256([]byte(strings.Join(fields, ",")))
+	return Unmapped{
+		Reason:    reason,
+		Fields:    fields,
+		Signature: hex.EncodeToString(sum[:6]),
+		Sample:    sampleJSON(v),
+	}
+}
+
+func topLevelFields(v any) []string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil
+	}
+	fields := make([]string, 0, len(m))
+	for k := range m {
+		fields = append(fields, k)
+	}
+	sort.Strings(fields)
+	return fields
+}
+
+func sampleJSON(v any) string {
+	raw, err := json.MarshalIndent(clip(v), "", "  ")
+	if err != nil {
+		return fmt.Sprintf("<unmarshalable: %v>", err)
+	}
+	if len(raw) > maxSampleBytes {
+		return string(raw[:maxSampleBytes]) + "\n…(truncated)"
+	}
+	return string(raw)
+}
+
+func clip(v any) any {
+	switch x := v.(type) {
+	case string:
+		if len(x) > maxSampleString {
+			return x[:maxSampleString] + "…"
+		}
+		return x
+	case []any:
+		out := make([]any, 0, len(x))
+		for i, e := range x {
+			if i >= 5 {
+				out = append(out, fmt.Sprintf("…(%d more)", len(x)-i))
+				break
+			}
+			out = append(out, clip(e))
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[k] = clip(e)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// victimInfo is the normalized victim of a structured report.
+type victimInfo struct {
+	name, corp, ship string
+	damageTaken      int
+}
+
+func victimOf(m map[string]any) victimInfo {
+	v := victimInfo{
+		name:        firstNonEmpty(nestedString(m, "victim", "name"), nestedString(m, "victim", "character"), nestedString(m, "victim", "character_name")),
+		corp:        nestedString(m, "victim", "corp"),
+		ship:        firstNonEmpty(nestedString(m, "victim", "ship"), nestedString(m, "victim", "ship_name"), nestedString(m, "victim", "ship_type")),
+		damageTaken: nestedInt(m, "victim", "damage_taken"),
+	}
+	if v.name == "" {
+		v.name = firstString(m, "victim_name", "victim")
+	}
+	if v.ship == "" {
+		v.ship = firstString(m, "ship", "ship_name", "destroyed_ship")
+	}
+	if v.damageTaken == 0 {
+		v.damageTaken = intVal(m["damage_taken"])
+	}
+	return v
+}
+
+func reportSystem(m map[string]any) string {
+	if s := firstString(m, "system", "solar_system_name", "system_name", "where", "location"); s != "" {
+		return s
+	}
+	for _, key := range []string{"where", "location", "solar_system"} {
+		if sub, ok := m[key].(map[string]any); ok {
+			if s := firstString(sub, "name", "system", "system_name", "solar_system_name"); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func attackersOf(m map[string]any) []any {
+	for _, key := range []string{"attackers", "involved_parties"} {
+		if list, _ := m[key].([]any); len(list) > 0 {
+			return list
+		}
+	}
+	return nil
+}
+
+// formatStructured converts a structured report into Carbon text. The second
+// return value is a non-empty reason when the report cannot be mapped.
+func formatStructured(m map[string]any) (string, string) {
+	ts := formatTimestamp(m["kill_time"], m["timestamp"], m["time"], m["occurred_at"], m["killTime"])
+	victim := victimOf(m)
+	system := reportSystem(m)
+	attackers := attackersOf(m)
+	for _, check := range []struct {
+		ok     bool
+		reason string
+	}{
+		{ts != "", "missing or unparseable timestamp (tried kill_time, timestamp, time, occurred_at)"},
+		{victim.name != "", "missing victim name"},
+		{victim.ship != "", "missing victim ship"},
+		{system != "", "missing system (tried system, solar_system_name, system_name, where, location)"},
+		{len(attackers) > 0, "missing attackers (tried attackers, involved_parties)"},
+	} {
+		if !check.ok {
+			return "", check.reason
+		}
 	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n", ts)
-	fmt.Fprintf(&b, "Victim: %s\n", victimName)
-	if corp := nestedString(m, "victim", "corp"); corp != "" {
-		fmt.Fprintf(&b, "Corp: %s\n", corp)
+	fmt.Fprintf(&b, "Victim: %s\n", victim.name)
+	if victim.corp != "" {
+		fmt.Fprintf(&b, "Corp: %s\n", victim.corp)
 	}
-	fmt.Fprintf(&b, "Destroyed: %s\n", ship)
+	fmt.Fprintf(&b, "Destroyed: %s\n", victim.ship)
 	fmt.Fprintf(&b, "System: %s\n", system)
-	fmt.Fprintf(&b, "Damage Taken: %d\n", dmgTaken)
+	fmt.Fprintf(&b, "Damage Taken: %d\n", victim.damageTaken)
 	b.WriteString("Involved parties:\n")
+	if finalBlows := writeAttackers(&b, attackers); finalBlows != 1 {
+		return "", fmt.Sprintf("expected exactly one final-blow attacker, found %d", finalBlows)
+	}
+	destroyed, dropped := splitItems(m)
+	writeItemSection(&b, "Destroyed items:", destroyed)
+	writeItemSection(&b, "Dropped items:", dropped)
+	return strings.TrimSpace(b.String()), ""
+}
 
+func writeAttackers(b *strings.Builder, attackers []any) int {
 	finalBlowCount := 0
 	for _, a := range attackers {
 		am, ok := a.(map[string]any)
 		if !ok {
 			continue
 		}
-		name := firstString(am, "name", "character_name")
+		name := attackerName(am)
 		if name == "" {
 			continue
 		}
-		isFinal, _ := am["final_blow"].(bool)
-		if !isFinal {
-			isFinal, _ = am["is_final_blow"].(bool)
-		}
-		if isFinal {
+		if isFinalBlow(am) {
 			finalBlowCount++
-			fmt.Fprintf(&b, "Name: %s (laid the final blow)\n", name)
+			fmt.Fprintf(b, "Name: %s (laid the final blow)\n", name)
 		} else {
-			fmt.Fprintf(&b, "Name: %s\n", name)
+			fmt.Fprintf(b, "Name: %s\n", name)
 		}
-		if corp := firstString(am, "corp", "corporation"); corp != "" {
-			fmt.Fprintf(&b, "Corp: %s\n", corp)
-		}
-		if s := firstString(am, "ship", "ship_name"); s != "" {
-			fmt.Fprintf(&b, "Ship: %s\n", s)
-		}
-		if w := firstString(am, "weapon", "weapon_name"); w != "" {
-			fmt.Fprintf(&b, "Weapon: %s\n", w)
-		}
-		fmt.Fprintf(&b, "Damage Done: %d\n", intVal(am["damage_done"], am["damage"]))
+		writeAttackerDetails(b, am)
 	}
-	if finalBlowCount != 1 {
-		return "", false
-	}
+	return finalBlowCount
+}
 
-	writeItemSection(&b, "Destroyed items:", m["destroyed_items"])
-	writeItemSection(&b, "Dropped items:", m["dropped_items"])
-	return strings.TrimSpace(b.String()), true
+func attackerName(am map[string]any) string {
+	if name := firstString(am, "name", "character_name", "character"); name != "" {
+		return name
+	}
+	if sub, ok := am["character"].(map[string]any); ok {
+		return firstString(sub, "name")
+	}
+	return ""
+}
+
+func isFinalBlow(am map[string]any) bool {
+	for _, key := range []string{"final_blow", "is_final_blow", "finalBlow"} {
+		if v, ok := am[key].(bool); ok && v {
+			return true
+		}
+	}
+	return false
+}
+
+func writeAttackerDetails(b *strings.Builder, am map[string]any) {
+	if corp := firstString(am, "corp", "corporation"); corp != "" {
+		fmt.Fprintf(b, "Corp: %s\n", corp)
+	}
+	if s := firstString(am, "ship", "ship_name"); s != "" {
+		fmt.Fprintf(b, "Ship: %s\n", s)
+	}
+	if w := firstString(am, "weapon", "weapon_name"); w != "" {
+		fmt.Fprintf(b, "Weapon: %s\n", w)
+	}
+	fmt.Fprintf(b, "Damage Done: %d\n", intVal(am["damage_done"], am["damage"]))
+}
+
+// splitItems returns destroyed and dropped item lists. Ghost reports list one
+// items array whose rows carry `dropped` and `destroyed` counts; older shapes
+// carry separate destroyed_items / dropped_items arrays.
+func splitItems(m map[string]any) (destroyed, dropped any) {
+	if m["destroyed_items"] != nil || m["dropped_items"] != nil {
+		return m["destroyed_items"], m["dropped_items"]
+	}
+	rows, _ := m["items"].([]any)
+	var d, p []any
+	for _, row := range rows {
+		rm, ok := row.(map[string]any)
+		if !ok {
+			continue
+		}
+		name := firstString(rm, "name", "type_name")
+		if name == "" {
+			continue
+		}
+		if n := intVal(rm["destroyed"]); n > 0 {
+			d = append(d, map[string]any{"name": name, "quantity": n})
+		}
+		if n := intVal(rm["dropped"]); n > 0 {
+			p = append(p, map[string]any{"name": name, "quantity": n})
+		}
+	}
+	return d, p
 }
 
 func writeItemSection(b *strings.Builder, heading string, raw any) {
@@ -144,23 +343,7 @@ func writeItemSection(b *strings.Builder, heading string, raw any) {
 	}
 	wrote := false
 	for _, elem := range items {
-		switch v := elem.(type) {
-		case string:
-			if s := strings.TrimSpace(v); s != "" {
-				fmt.Fprintf(b, "%s\n", s)
-				wrote = true
-			}
-		case map[string]any:
-			name := firstString(v, "name", "type_name")
-			if name == "" {
-				continue
-			}
-			qty := intVal(v["quantity"], v["qty"])
-			if qty > 1 {
-				fmt.Fprintf(b, "%s, Qty: %d\n", name, qty)
-			} else {
-				fmt.Fprintf(b, "%s\n", name)
-			}
+		if writeItem(b, elem) {
 			wrote = true
 		}
 	}
@@ -169,21 +352,34 @@ func writeItemSection(b *strings.Builder, heading string, raw any) {
 	}
 }
 
+func writeItem(b *strings.Builder, elem any) bool {
+	switch v := elem.(type) {
+	case string:
+		if s := strings.TrimSpace(v); s != "" {
+			fmt.Fprintf(b, "%s\n", s)
+			return true
+		}
+	case map[string]any:
+		name := firstString(v, "name", "type_name")
+		if name == "" {
+			return false
+		}
+		if qty := intVal(v["quantity"], v["qty"]); qty > 1 {
+			fmt.Fprintf(b, "%s, Qty: %d\n", name, qty)
+		} else {
+			fmt.Fprintf(b, "%s\n", name)
+		}
+		return true
+	}
+	return false
+}
+
 func formatTimestamp(candidates ...any) string {
 	for _, c := range candidates {
 		switch v := c.(type) {
 		case string:
-			s := strings.TrimSpace(v)
-			if s == "" {
-				continue
-			}
-			if len(s) == 19 && s[4] == '.' && s[7] == '.' {
+			if s := parseTimestampString(v); s != "" {
 				return s
-			}
-			for _, layout := range []string{time.RFC3339, time.RFC3339Nano, "2006-01-02 15:04:05"} {
-				if t, err := time.Parse(layout, s); err == nil {
-					return t.UTC().Format("2006.01.02 15:04:05")
-				}
 			}
 		case json.Number:
 			if n, err := v.Int64(); err == nil && n > 0 {
@@ -202,6 +398,22 @@ func formatTimestamp(candidates ...any) string {
 	return ""
 }
 
+func parseTimestampString(v string) string {
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return ""
+	}
+	if len(s) == 19 && s[4] == '.' && s[7] == '.' {
+		return s
+	}
+	for _, layout := range []string{time.RFC3339, time.RFC3339Nano, "2006-01-02 15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC().Format("2006.01.02 15:04:05")
+		}
+	}
+	return ""
+}
+
 func unixToCarbon(v int64) string {
 	if v > 1_000_000_000_000 {
 		return time.UnixMilli(v).UTC().Format("2006.01.02 15:04:05")
@@ -215,6 +427,15 @@ func dedupeKey(id, raw string) string {
 	}
 	sum := sha256.Sum256([]byte(raw))
 	return "sha:" + hex.EncodeToString(sum[:16])
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func firstString(m map[string]any, keys ...string) string {

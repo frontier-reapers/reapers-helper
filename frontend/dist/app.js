@@ -10,6 +10,28 @@
     return window.go && window.go.main && window.go.main.App;
   }
 
+  // Failures shown in the UI or thrown unhandled are also written to the log file.
+  const recentClientErrors = new Map();
+  function logClientError(message) {
+    const text = String(message || "").trim();
+    if (!text) return;
+    const now = Date.now();
+    const last = recentClientErrors.get(text);
+    if (last && now - last < 30000) return;
+    recentClientErrors.set(text, now);
+    if (recentClientErrors.size > 50) recentClientErrors.delete(recentClientErrors.keys().next().value);
+    try {
+      const app = api();
+      if (app && app.LogClientError) app.LogClientError(text).catch(() => {});
+    } catch {}
+  }
+  window.addEventListener("error", (e) => {
+    logClientError(`${e.message || "script error"} (${e.filename || "?"}:${e.lineno || 0})`);
+  });
+  window.addEventListener("unhandledrejection", (e) => {
+    logClientError(`unhandled rejection: ${e.reason && e.reason.stack ? e.reason.stack : e.reason}`);
+  });
+
   function setPanelCollapsed(section, collapsed) {
     if (!section) return;
     section.classList.toggle("is-collapsed", collapsed);
@@ -72,6 +94,7 @@
     node.hidden = false;
     node.textContent = text;
     node.className = "alert alert-" + (kind || "info");
+    if (kind === "error") logClientError(`${node.id || "alert"}: ${text}`);
     schedulePanelLayout();
   }
 
@@ -271,6 +294,8 @@
       : (sync.lastSyncMessage || "Idle");
     setAlert(el("sync-error"), sync.lastError || "", "error");
     setAlert(el("killmail-note"), sync.killmailNote || "", "info");
+    renderUnmappedKills(sync.unmappedKills || []);
+    setAlert(el("mining-note"), sync.miningNote || "", "warn");
 
     const btnRearm = el("btn-rearm");
     if (btnRearm) btnRearm.hidden = !circuitOpen;
@@ -294,6 +319,7 @@
     el("cnt-surveys").textContent = String(sync.surveysSynced || 0);
     el("cnt-gates").textContent = String(sync.connectionsSynced || 0);
     el("cnt-kills").textContent = String(sync.killmailsSynced || 0);
+    el("cnt-mining").textContent = String(sync.miningSynced || 0);
 
     el("sitrep-system-pill").textContent = sync.currentSystemName
       ? `System: ${sync.currentSystemName}`
@@ -305,7 +331,199 @@
     el("btn-submit-fit").disabled = !(canSubmit && fitReady);
     el("btn-inspect-fit").disabled = !fitReady;
     el("btn-preview-fit").disabled = !fitReady;
+    maybeRefreshSitrepOnChange(sync);
+    renderFitPrompt(state.fitPrompt);
+    armSitrepTimer((state.settings && state.settings.sitrepRefreshSeconds) || 60);
     schedulePanelLayout();
+  }
+
+  function renderFitPrompt(prompt) {
+    const banner = el("fit-prompt-banner");
+    if (!banner) return;
+    if (!prompt) {
+      banner.hidden = true;
+      return;
+    }
+    const unsupported = prompt.kind === "unsupported";
+    banner.className = "alert circuit-banner " + (unsupported ? "alert-warn" : "alert-info");
+    el("fit-prompt-title").textContent = unsupported
+      ? "This hull/assembly is not supported by Reapers Arsenal yet. Please submit it as a bug or feature request."
+      : "Your current fitting is not on Reapers Arsenal, do you want to submit it now?";
+    const bits = unsupported
+      ? [`Unsupported: ${(prompt.unsupported || []).join(", ")}`]
+      : [prompt.shipName, prompt.assemblyName, prompt.summary];
+    el("fit-prompt-detail").textContent = bits.filter(Boolean).join(" · ");
+    el("btn-fit-prompt-submit").hidden = unsupported;
+    el("btn-fit-prompt-never").hidden = unsupported;
+    el("btn-fit-prompt-report").hidden = !unsupported;
+    el("btn-fit-prompt-later").textContent = unsupported ? "Dismiss" : "Not now";
+    banner.hidden = false;
+  }
+
+  let sitrepTimer = 0;
+  let sitrepTimerSeconds = 0;
+  function armSitrepTimer(seconds) {
+    if (seconds === sitrepTimerSeconds) return;
+    sitrepTimerSeconds = seconds;
+    if (sitrepTimer) clearInterval(sitrepTimer);
+    sitrepTimer = setInterval(refreshSitrepSuggestion, seconds * 1000);
+  }
+
+  function fillSettingsForm(settings) {
+    el("set-fit-enabled").checked = !!settings.fitPromptEnabled;
+    el("set-fit-minutes").value = settings.fitCheckMinutes;
+    el("set-sitrep-seconds").value = settings.sitrepRefreshSeconds;
+    el("set-sync-seconds").value = settings.syncIntervalSeconds;
+    el("set-minimize-tray").checked = !!settings.minimizeToTray;
+  }
+
+  function readSettingsForm() {
+    return {
+      fitPromptEnabled: el("set-fit-enabled").checked,
+      fitCheckMinutes: parseInt(el("set-fit-minutes").value, 10) || 0,
+      sitrepRefreshSeconds: parseInt(el("set-sitrep-seconds").value, 10) || 0,
+      syncIntervalSeconds: parseInt(el("set-sync-seconds").value, 10) || 0,
+      minimizeToTray: el("set-minimize-tray").checked,
+    };
+  }
+
+  async function openSettings() {
+    setAlert(el("settings-feedback"), "", "info");
+    try {
+      const view = await api().GetSettings();
+      el("settings-path").textContent = view.path || "";
+      fillSettingsForm(view.settings);
+      el("settings-modal").hidden = false;
+    } catch (err) {
+      logClientError(`open settings failed: ${err}`);
+    }
+  }
+
+  function closeSettings() {
+    el("settings-modal").hidden = true;
+  }
+
+  let windowSaveTimer = 0;
+  function saveWindowStateSoon() {
+    clearTimeout(windowSaveTimer);
+    windowSaveTimer = setTimeout(() => {
+      const app = api();
+      if (app && app.SaveWindowState) app.SaveWindowState().catch(() => {});
+    }, 800);
+  }
+
+  let lastUnmappedKey = "";
+  function renderUnmappedKills(list) {
+    const box = el("unmapped-kills");
+    if (!box) return;
+    if (!list.length) {
+      box.hidden = true;
+      lastUnmappedKey = "";
+      return;
+    }
+    box.hidden = false;
+    el("unmapped-kills-summary").textContent = `Unmapped kill reports (${list.length})`;
+    const key = list.map((u) => `${u.kind}:${u.signature}:${u.reason}`).join("|");
+    if (key === lastUnmappedKey) return;
+    lastUnmappedKey = key;
+    const host = el("unmapped-kills-list");
+    host.textContent = "";
+    for (const u of list) {
+      const item = document.createElement("div");
+      item.className = "diag-item";
+      const title = document.createElement("strong");
+      title.textContent = `${u.kind || "report"} · ${u.reason}`;
+      const meta = document.createElement("div");
+      meta.className = "mono muted small";
+      meta.textContent = `schema ${u.signature} · fields: ${(u.fields || []).join(", ") || "(none)"}`;
+      const pre = document.createElement("pre");
+      pre.className = "mono";
+      pre.textContent = u.sample || "";
+      item.append(title, meta, pre);
+      host.appendChild(item);
+    }
+  }
+
+  async function copyText(text, feedbackBtn) {
+    try {
+      await navigator.clipboard.writeText(text);
+      if (feedbackBtn) {
+        const prev = feedbackBtn.textContent;
+        feedbackBtn.textContent = "Copied";
+        setTimeout(() => { feedbackBtn.textContent = prev; }, 1500);
+      }
+    } catch (err) {
+      logClientError(`clipboard copy failed: ${err}`);
+    }
+  }
+
+  async function loadLogs() {
+    const textEl = el("logs-text");
+    textEl.textContent = "Loading…";
+    try {
+      const view = await api().GetLogs();
+      el("logs-path").textContent = view.path || "";
+      if (view.missing) {
+        textEl.textContent = "No log file has been written yet.";
+        return;
+      }
+      textEl.textContent = (view.truncated ? "… (older entries omitted)\n" : "") + (view.text || "(log is empty)");
+      textEl.scrollTop = textEl.scrollHeight;
+    } catch (err) {
+      textEl.textContent = `Could not read the log file: ${err}`;
+    }
+  }
+
+  function closeLogs() {
+    el("logs-modal").hidden = true;
+  }
+
+  // SITREP pre-fill: fields the user has edited are never overwritten.
+  const sitrepDirty = new Set();
+  const sitrepFields = ["sitrep-fact", "sitrep-subject", "sitrep-assembly", "sitrep-time"];
+  let sitrepRefreshing = false;
+  let lastSitrepKey = "";
+
+  function sitrepPanelVisible() {
+    const section = document.querySelector('section.card[data-panel="sitrep"]');
+    return !document.hidden && !!section && !section.classList.contains("is-collapsed");
+  }
+
+  function applySitrepField(id, value) {
+    const input = el(id);
+    if (!value || sitrepDirty.has(id)) return;
+    input.value = value;
+    if (id !== "sitrep-time") input.classList.add("field-suggested");
+  }
+
+  async function refreshSitrepSuggestion() {
+    const app = api();
+    if (!app || !app.GetSitrepSuggestion || sitrepRefreshing || !sitrepPanelVisible()) return;
+    sitrepRefreshing = true;
+    try {
+      const s = await app.GetSitrepSuggestion();
+      applySitrepField("sitrep-time", s.observedAtIso);
+      const note = el("sitrep-prefill-note");
+      if (s.available) {
+        applySitrepField("sitrep-fact", s.fact);
+        applySitrepField("sitrep-assembly", s.assemblyId);
+        note.textContent = `Pre-filled from nearby objects and visible structures (${(s.sightings || []).length} found). Edit freely — your changes are kept.`;
+      } else {
+        note.textContent = s.reason || "";
+      }
+      note.hidden = !note.textContent;
+    } catch (err) {
+      logClientError(`sitrep pre-fill failed: ${err}`);
+    } finally {
+      sitrepRefreshing = false;
+    }
+  }
+
+  function maybeRefreshSitrepOnChange(sync) {
+    const key = `${sync.selectedCharacter || ""}|${sync.selectedPaired}|${sync.currentSystemName || ""}`;
+    if (key === lastSitrepKey) return;
+    lastSitrepKey = key;
+    refreshSitrepSuggestion();
   }
 
   async function init() {
@@ -538,6 +756,9 @@
         el("sitrep-assembly").value = "";
         el("sitrep-evidence").value = "";
         el("sitrep-time").value = new Date().toISOString().slice(0, 16);
+        sitrepDirty.clear();
+        sitrepFields.forEach((id) => el(id).classList.remove("field-suggested"));
+        refreshSitrepSuggestion();
       } catch (err) {
         setAlert(el("sitrep-feedback"), String(err), "error");
       }
@@ -546,6 +767,93 @@
     if (window.runtime && window.runtime.EventsOn) {
       window.runtime.EventsOn("state:updated", render);
     }
+    sitrepFields.forEach((id) => {
+      el(id).addEventListener("input", () => {
+        sitrepDirty.add(id);
+        el(id).classList.remove("field-suggested");
+      });
+    });
+    armSitrepTimer(60);
+
+    el("btn-settings").addEventListener("click", openSettings);
+    el("btn-settings-close").addEventListener("click", closeSettings);
+    el("btn-settings-cancel").addEventListener("click", closeSettings);
+    el("settings-modal").addEventListener("click", (e) => {
+      if (e.target === el("settings-modal")) closeSettings();
+    });
+    el("settings-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const st = await api().SaveSettings(readSettingsForm());
+        render(st);
+        closeSettings();
+      } catch (err) {
+        setAlert(el("settings-feedback"), String(err), "error");
+      }
+    });
+    el("btn-settings-reset").addEventListener("click", async () => {
+      try {
+        const st = await api().ResetSettings();
+        render(st);
+        fillSettingsForm(st.settings);
+        setAlert(el("settings-feedback"), "Defaults restored.", "ok");
+      } catch (err) {
+        setAlert(el("settings-feedback"), String(err), "error");
+      }
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !el("settings-modal").hidden) closeSettings();
+    });
+
+    el("btn-fit-prompt-submit").addEventListener("click", async () => {
+      const btn = el("btn-fit-prompt-submit");
+      btn.disabled = true;
+      try {
+        const saved = await api().SubmitPromptedFit();
+        setAlert(el("fit-feedback"), `Saved fitting "${saved.name}" (id ${saved.id}).`, "ok");
+      } catch (err) {
+        setAlert(el("fit-feedback"), String(err), "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    el("btn-fit-prompt-later").addEventListener("click", async () => render(await api().DismissFitPrompt(false)));
+    el("btn-fit-prompt-never").addEventListener("click", async () => render(await api().DismissFitPrompt(true)));
+    el("btn-fit-prompt-report").addEventListener("click", async () => {
+      try {
+        await api().ReportUnsupportedFit();
+      } catch (err) {
+        setAlert(el("fit-feedback"), String(err), "error");
+      }
+    });
+
+    window.addEventListener("resize", saveWindowStateSoon);
+    window.addEventListener("blur", saveWindowStateSoon);
+
+    el("btn-logs").addEventListener("click", () => {
+      el("logs-modal").hidden = false;
+      loadLogs();
+    });
+    el("btn-logs-refresh").addEventListener("click", loadLogs);
+    el("btn-logs-copy").addEventListener("click", (e) => copyText(el("logs-text").textContent, e.currentTarget));
+    el("btn-logs-close").addEventListener("click", closeLogs);
+    el("btn-logs-folder").addEventListener("click", async () => {
+      try {
+        await api().OpenLogFolder();
+      } catch (err) {
+        el("logs-text").textContent += `\nCould not open the log folder: ${err}`;
+      }
+    });
+    el("logs-modal").addEventListener("click", (e) => {
+      if (e.target === el("logs-modal")) closeLogs();
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !el("logs-modal").hidden) closeLogs();
+    });
+    el("btn-copy-unmapped").addEventListener("click", (e) => {
+      const list = (latestState && latestState.sync && latestState.sync.unmappedKills) || [];
+      copyText(JSON.stringify(list, null, 2), e.currentTarget);
+    });
     if (api()) {
       const initial = await api().GetState();
       render(initial);

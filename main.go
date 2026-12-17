@@ -53,6 +53,7 @@ func main() {
 	}
 
 	app := NewApp(cfg)
+	width, height, startState := initialWindow(app.prefs.Window)
 	if instanceLock != nil {
 		instanceLock.SetOnFocus(app.ShowWindow)
 		app.setReleaseLockFn(func() {
@@ -61,11 +62,12 @@ func main() {
 	}
 
 	err = wails.Run(&options.App{
-		Title:     "Reapers Helper",
-		Width:     760,
-		Height:    720,
-		MinWidth:  380,
-		MinHeight: 280,
+		Title:            "Reapers Helper",
+		Width:            width,
+		Height:           height,
+		WindowStartState: startState,
+		MinWidth:         config.MinWindowWidth,
+		MinHeight:        config.MinWindowHeight,
 		BackgroundColour: &options.RGBA{
 			R: 17,
 			G: 21,

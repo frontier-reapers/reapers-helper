@@ -19,6 +19,7 @@ import (
 	"github.com/frontier-reapers/reapers-helper/internal/arsenal"
 	"github.com/frontier-reapers/reapers-helper/internal/ghost"
 	"github.com/frontier-reapers/reapers-helper/internal/killmail"
+	"github.com/frontier-reapers/reapers-helper/internal/mininglog"
 )
 
 // Default failure-handling parameters for GhostProtocol / sync backoff and circuit breaking.
@@ -44,6 +45,7 @@ type GhostSource interface {
 	GetSystemMap(ctx context.Context, character, solarSystemID string) (*ghost.SystemMapData, error)
 	GetMapInfo(ctx context.Context, character, solarSystemID string) (*ghost.SystemMapInfo, error)
 	ListKillReports(ctx context.Context, character, kind string) (map[string]any, error)
+	Call(ctx context.Context, character, command string, arguments map[string]any) (map[string]any, error)
 }
 
 // ArsenalTarget abstracts the Reapers Arsenal API operations needed by Syncer.
@@ -55,6 +57,7 @@ type ArsenalTarget interface {
 	SubmitSystemSurvey(ctx context.Context, fence arsenal.WorldFence, systemID string, survey arsenal.SystemSurveyRequest, idempotencyKey string) error
 	CreateConnection(ctx context.Context, fence arsenal.WorldFence, req arsenal.ConnectionCreateRequest, idempotencyKey string) error
 	SubmitKillmail(ctx context.Context, rawText string) (*arsenal.KillmailSubmissionResponse, error)
+	SubmitMiningLog(ctx context.Context, sub arsenal.MiningLogSubmission) (*arsenal.MiningLogReceipt, error)
 }
 
 // ScopeChecker reports whether the active OAuth session holds a given scope.
@@ -64,36 +67,39 @@ type ScopeChecker interface {
 
 // Status is the observable snapshot rendered in the Reapers Helper GUI.
 type Status struct {
-	ClientRunning      bool               `json:"clientRunning"`
-	CLIPath            string             `json:"cliPath"`
-	CLIExists          bool               `json:"cliExists"`
-	CLIExplicit        bool               `json:"cliExplicit"`
-	Server             string             `json:"server"`
-	GameClients        []ghost.GameClient `json:"gameClients"`
-	SelectedCharacter  string             `json:"selectedCharacter"`
-	SelectedPaired     bool               `json:"selectedPaired"`
-	CurrentSystemID    string             `json:"currentSystemId"`
-	CurrentSystemName  string             `json:"currentSystemName"`
-	CurrentSystemRecID string             `json:"currentSystemRecordId"`
-	ActiveWorldID      string             `json:"activeWorldId"`
-	ActiveWorldName    string             `json:"activeWorldName"`
-	ActiveWorldVersion int64              `json:"activeWorldVersion"`
-	Paused             bool               `json:"paused"`
-	Syncing            bool               `json:"syncing"`
-	LastSyncAt         string             `json:"lastSyncAt,omitempty"`
-	LastSyncMessage    string             `json:"lastSyncMessage,omitempty"`
-	LastError          string             `json:"lastError,omitempty"`
-	SystemsSynced       int                `json:"systemsSynced"`
-	SurveysSynced       int                `json:"surveysSynced"`
-	ConnectionsSynced   int                `json:"connectionsSynced"`
-	KillmailsSynced     int                `json:"killmailsSynced"`
-	KillmailNote        string             `json:"killmailNote,omitempty"`
-	ConsecutiveFailures int                `json:"consecutiveFailures"`
-	MaxFailures         int                `json:"maxFailures"`
-	NextRetryAt         string             `json:"nextRetryAt,omitempty"`
-	BackoffSeconds      int                `json:"backoffSeconds,omitempty"`
-	CircuitOpen         bool               `json:"circuitOpen"`
-	CircuitError        string             `json:"circuitError,omitempty"`
+	ClientRunning       bool                `json:"clientRunning"`
+	CLIPath             string              `json:"cliPath"`
+	CLIExists           bool                `json:"cliExists"`
+	CLIExplicit         bool                `json:"cliExplicit"`
+	Server              string              `json:"server"`
+	GameClients         []ghost.GameClient  `json:"gameClients"`
+	SelectedCharacter   string              `json:"selectedCharacter"`
+	SelectedPaired      bool                `json:"selectedPaired"`
+	CurrentSystemID     string              `json:"currentSystemId"`
+	CurrentSystemName   string              `json:"currentSystemName"`
+	CurrentSystemRecID  string              `json:"currentSystemRecordId"`
+	ActiveWorldID       string              `json:"activeWorldId"`
+	ActiveWorldName     string              `json:"activeWorldName"`
+	ActiveWorldVersion  int64               `json:"activeWorldVersion"`
+	Paused              bool                `json:"paused"`
+	Syncing             bool                `json:"syncing"`
+	LastSyncAt          string              `json:"lastSyncAt,omitempty"`
+	LastSyncMessage     string              `json:"lastSyncMessage,omitempty"`
+	LastError           string              `json:"lastError,omitempty"`
+	SystemsSynced       int                 `json:"systemsSynced"`
+	SurveysSynced       int                 `json:"surveysSynced"`
+	ConnectionsSynced   int                 `json:"connectionsSynced"`
+	KillmailsSynced     int                 `json:"killmailsSynced"`
+	KillmailNote        string              `json:"killmailNote,omitempty"`
+	UnmappedKills       []killmail.Unmapped `json:"unmappedKills,omitempty"`
+	MiningSynced        int                 `json:"miningSynced"`
+	MiningNote          string              `json:"miningNote,omitempty"`
+	ConsecutiveFailures int                 `json:"consecutiveFailures"`
+	MaxFailures         int                 `json:"maxFailures"`
+	NextRetryAt         string              `json:"nextRetryAt,omitempty"`
+	BackoffSeconds      int                 `json:"backoffSeconds,omitempty"`
+	CircuitOpen         bool                `json:"circuitOpen"`
+	CircuitError        string              `json:"circuitError,omitempty"`
 }
 
 // Options configures a Syncer.
@@ -140,6 +146,8 @@ type Syncer struct {
 	surveyedHashes    map[string]string
 	surveyedNeighbors map[string]bool // recordID -> whether last neighbor survey had visited=true
 	submittedKills    map[string]bool
+	loggedUnmapped    map[string]bool // killmail.Unmapped.Signature -> already written to the log file
+	miningSince       int64           // newest mining message time already submitted (unix seconds)
 	cachedWorldID     string
 	triggerCh         chan struct{}
 	retryCh           chan struct{}
@@ -201,6 +209,7 @@ func New(opts Options) *Syncer {
 		surveyedHashes:    make(map[string]string),
 		surveyedNeighbors: make(map[string]bool),
 		submittedKills:    make(map[string]bool),
+		loggedUnmapped:    make(map[string]bool),
 		triggerCh:         make(chan struct{}, 1),
 		retryCh:           make(chan struct{}, 1),
 	}
@@ -254,6 +263,16 @@ func (s *Syncer) SelectCharacter(name string) {
 	s.mu.Unlock()
 	s.emit(st)
 	s.TriggerNow()
+}
+
+// SetPollInterval changes the background sync cadence (applies from the next tick).
+func (s *Syncer) SetPollInterval(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	s.mu.Lock()
+	s.pollInterval = d
+	s.mu.Unlock()
 }
 
 // SetPaused pauses or resumes automatic background syncing.
@@ -647,6 +666,12 @@ func (s *Syncer) performSync(ctx context.Context, charName string) (string, erro
 		}
 	}
 
+	if s.scopes.HasScope("industry:write") {
+		if summary := s.syncMining(ctx, charName); summary != "" {
+			parts = append(parts, summary)
+		}
+	}
+
 	if len(parts) == 0 {
 		return "Up to date", nil
 	}
@@ -920,45 +945,38 @@ func (s *Syncer) syncSystemSurvey(
 
 func (s *Syncer) syncKillmails(ctx context.Context, charName string) string {
 	submitted := 0
-	skipped := 0
 	var lastNote string
+	var unmapped []killmail.Unmapped
 
 	for _, kind := range []string{"kills", "losses"} {
 		resp, err := s.ghost.ListKillReports(ctx, charName, kind)
 		if err != nil {
+			log.Printf("ERROR killmail list_kill_reports (%s): %v", kind, err)
 			lastNote = "Killmail sync deferred: " + err.Error()
 			continue
 		}
-		candidates, sk := killmail.Extract(resp)
-		skipped += sk
-		for _, cand := range candidates {
-			s.mu.Lock()
-			already := s.submittedKills[cand.DedupeKey]
-			s.mu.Unlock()
-			if already {
-				continue
-			}
-			_, err := s.arsenal.SubmitKillmail(ctx, cand.RawText)
-			if err != nil && !arsenal.IsDuplicateKill(err) {
-				lastNote = "Killmail upload error: " + err.Error()
-				continue
-			}
-			s.mu.Lock()
-			s.submittedKills[cand.DedupeKey] = true
-			s.mu.Unlock()
-			if err == nil {
-				submitted++
-			}
+		res := killmail.ExtractDetailed(resp)
+		for _, u := range res.Unmapped {
+			u.Kind = kind
+			unmapped = append(unmapped, u)
+			s.logUnmappedOnce(u)
+		}
+		n, note := s.submitKillCandidates(ctx, res.Candidates)
+		submitted += n
+		if note != "" {
+			lastNote = note
 		}
 	}
 
 	s.mu.Lock()
 	s.status.KillmailsSynced += submitted
-	if lastNote != "" {
+	s.status.UnmappedKills = unmapped
+	switch {
+	case lastNote != "":
 		s.status.KillmailNote = lastNote
-	} else if skipped > 0 {
-		s.status.KillmailNote = fmt.Sprintf("%d kill report(s) skipped (unmapped schema; deferred)", skipped)
-	} else {
+	case len(unmapped) > 0:
+		s.status.KillmailNote = fmt.Sprintf("%d kill report(s) skipped (unmapped schema) — see details below", len(unmapped))
+	default:
 		s.status.KillmailNote = ""
 	}
 	s.mu.Unlock()
@@ -967,6 +985,100 @@ func (s *Syncer) syncKillmails(ctx context.Context, charName string) string {
 		return fmt.Sprintf("+%d killmails", submitted)
 	}
 	return ""
+}
+
+// logUnmappedOnce writes each distinct unmapped report shape to the log file a single time per run.
+func (s *Syncer) logUnmappedOnce(u killmail.Unmapped) {
+	s.mu.Lock()
+	seen := s.loggedUnmapped[u.Signature]
+	s.loggedUnmapped[u.Signature] = true
+	s.mu.Unlock()
+	if seen {
+		return
+	}
+	log.Printf("WARN killmail unmapped %s report (%s): %s; fields=%v; sample=%s",
+		u.Kind, u.Signature, u.Reason, u.Fields, strings.ReplaceAll(u.Sample, "\n", " "))
+}
+
+func (s *Syncer) submitKillCandidates(ctx context.Context, candidates []killmail.Candidate) (int, string) {
+	submitted := 0
+	var note string
+	for _, cand := range candidates {
+		s.mu.Lock()
+		already := s.submittedKills[cand.DedupeKey]
+		s.mu.Unlock()
+		if already {
+			continue
+		}
+		_, err := s.arsenal.SubmitKillmail(ctx, cand.RawText)
+		if err != nil && !arsenal.IsDuplicateKill(err) {
+			log.Printf("ERROR killmail upload (%s): %v", cand.DedupeKey, err)
+			note = "Killmail upload error: " + err.Error()
+			continue
+		}
+		s.mu.Lock()
+		s.submittedKills[cand.DedupeKey] = true
+		s.mu.Unlock()
+		if err == nil {
+			submitted++
+		}
+	}
+	return submitted, note
+}
+
+// syncMining pushes new `(mining)` lines from the in-game log window to Reapers Arsenal Industry.
+func (s *Syncer) syncMining(ctx context.Context, charName string) string {
+	resp, err := s.ghost.Call(ctx, charName, "list_game_messages", map[string]any{"limit": 200})
+	if err != nil {
+		log.Printf("ERROR mining list_game_messages: %v", err)
+		s.setMiningNote("Mining sync deferred: " + err.Error())
+		return ""
+	}
+	s.mu.Lock()
+	since := s.miningSince
+	system := s.status.CurrentSystemName
+	s.mu.Unlock()
+
+	lines, newest := mininglog.Lines(mininglog.Parse(resp), since)
+	if len(lines) == 0 {
+		s.setMiningNote("")
+		return ""
+	}
+	inserted, note := s.submitMiningBatches(ctx, lines, system)
+	s.mu.Lock()
+	if note == "" && newest > s.miningSince {
+		s.miningSince = newest
+	}
+	s.status.MiningSynced += inserted
+	s.status.MiningNote = note
+	s.mu.Unlock()
+	if inserted > 0 {
+		return fmt.Sprintf("+%d mining cycles", inserted)
+	}
+	return ""
+}
+
+func (s *Syncer) submitMiningBatches(ctx context.Context, lines []string, system string) (int, string) {
+	inserted := 0
+	for _, batch := range mininglog.Batches(lines, mininglog.MaxLinesPerBatch) {
+		receipt, err := s.arsenal.SubmitMiningLog(ctx, arsenal.MiningLogSubmission{
+			RawLog:          strings.Join(batch, "\n"),
+			SolarSystemName: system,
+			Source:          "helper",
+		})
+		if err != nil {
+			log.Printf("ERROR mining upload (%d lines): %v", len(batch), err)
+			return inserted, "Mining upload error: " + err.Error()
+		}
+		inserted += receipt.Inserted
+	}
+	return inserted, ""
+}
+
+func (s *Syncer) setMiningNote(note string) {
+	s.mu.Lock()
+	s.status.MiningNote = note
+	s.mu.Unlock()
 }
 
 func (s *Syncer) ensureWorldCache(ctx context.Context, worldID string) error {

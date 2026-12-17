@@ -552,3 +552,86 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
     flex-wrap: wrap;
   }
 }
+
+.counters {
+  grid-template-columns: repeat(5, 1fr);
+}
+
+.modal-card-wide {
+  width: min(900px, 100%);
+}
+
+.logs-text {
+  flex: 1 1 0;
+  min-height: 0;
+  margin: 0;
+  padding: 10px 14px;
+  overflow: auto;
+  background: var(--bg);
+  color: var(--ivory);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.diag {
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+}
+
+.diag summary {
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.diag-item {
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+}
+
+.diag-item pre {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  max-height: 180px;
+  overflow: auto;
+  background: var(--bg);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.field-suggested {
+  border-color: var(--accent, #ff4700);
+}
+
+@media (max-width: 560px) {
+  .counters {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+.modal-card-settings {
+  width: min(520px, 100%);
+  height: auto;
+  max-height: 90vh;
+  overflow: auto;
+}
+
+.settings-form {
+  padding: 14px;
+}
+
+.check-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.check-row input {
+  width: auto;
+  flex: none;
+}

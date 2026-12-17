@@ -96,20 +96,22 @@ func RawCatalogJSON() []byte {
 // Inspection summarizes what Reapers Helper could read from the current ship
 // and whether it can be submitted directly to POST /api/fittings.
 type Inspection struct {
-	ShipName       string                  `json:"shipName"`
-	ShipType       string                  `json:"shipType"`
-	AssemblyID     string                  `json:"assemblyId"`
-	AssemblyName   string                  `json:"assemblyName"`
-	SectionCount   int                     `json:"sectionCount"`
-	ModuleCount    int                     `json:"moduleCount"`
-	PortCount      int                     `json:"portCount"`
-	LinkCount      int                     `json:"linkCount"`
-	MappedItems    []arsenal.FittingItem   `json:"mappedItems"`
-	SkippedModules []string                `json:"skippedModules,omitempty"`
-	Layout         *arsenal.FittingLayout  `json:"layout,omitempty"`
-	CanSubmit      bool                    `json:"canSubmit"`
-	DeferredReason string                  `json:"deferredReason,omitempty"`
-	Payload        *arsenal.FittingPayload `json:"payload,omitempty"`
+	ShipName       string                 `json:"shipName"`
+	ShipType       string                 `json:"shipType"`
+	AssemblyID     string                 `json:"assemblyId"`
+	AssemblyName   string                 `json:"assemblyName"`
+	SectionCount   int                    `json:"sectionCount"`
+	ModuleCount    int                    `json:"moduleCount"`
+	PortCount      int                    `json:"portCount"`
+	LinkCount      int                    `json:"linkCount"`
+	MappedItems    []arsenal.FittingItem  `json:"mappedItems"`
+	SkippedModules []string               `json:"skippedModules,omitempty"`
+	Layout         *arsenal.FittingLayout `json:"layout,omitempty"`
+	CanSubmit      bool                   `json:"canSubmit"`
+	DeferredReason string                 `json:"deferredReason,omitempty"`
+	// Unsupported lists hull sections whose part type is not in the embedded Stillness catalog.
+	Unsupported []string                `json:"unsupported,omitempty"`
+	Payload     *arsenal.FittingPayload `json:"payload,omitempty"`
 }
 
 // BuildFromSnapshot maps a GhostProtocol ship snapshot onto a composite Reapers Arsenal v3 fitting payload.
@@ -132,6 +134,12 @@ func BuildFromSnapshot(snap *ghost.ShipSnapshot, name, notes string) Inspection 
 	rawSections := extractSlice(snap.Sections, "sections")
 	if len(rawSections) == 0 {
 		out.DeferredReason = "No hull sections reported by GhostProtocol list_sections."
+		return out
+	}
+
+	if unsupported := unsupportedSections(rawSections, cat); len(unsupported) > 0 {
+		out.Unsupported = unsupported
+		out.DeferredReason = "Unsupported hull/assembly: " + strings.Join(unsupported, ", ") + " is not in the Reapers Arsenal fitting catalog."
 		return out
 	}
 
@@ -881,4 +889,29 @@ func vec3Int(candidates ...any) ([]int, bool) {
 		}
 	}
 	return nil, false
+}
+
+// unsupportedSections lists hull sections whose part type the embedded catalog does not know.
+func unsupportedSections(rawSections []map[string]any, cat Catalog) []string {
+	var out []string
+	seen := map[int]bool{}
+	for _, s := range rawSections {
+		pid := intVal(s["type_id"])
+		if pid <= 0 {
+			pid = intVal(s["partTypeId"])
+		}
+		if pid <= 0 || seen[pid] {
+			continue
+		}
+		if _, ok := cat.PartTypes[strconv.Itoa(pid)]; ok {
+			continue
+		}
+		seen[pid] = true
+		name := firstString(s, "type_name", "name")
+		if name == "" {
+			name = "section"
+		}
+		out = append(out, fmt.Sprintf("%s (type %d)", name, pid))
+	}
+	return out
 }

@@ -11,8 +11,11 @@ import (
 
 // Preferences stores user-configurable and cached local runtime preferences.
 type Preferences struct {
-	GhostCLI         string `json:"ghostCli,omitempty"`
-	DetectedGhostCLI string `json:"detectedGhostCli,omitempty"`
+	GhostCLI         string       `json:"ghostCli,omitempty"`
+	DetectedGhostCLI string       `json:"detectedGhostCli,omitempty"`
+	Settings         *Settings    `json:"settings,omitempty"`
+	Window           *WindowState `json:"window,omitempty"`
+	DismissedFits    []string     `json:"dismissedFits,omitempty"`
 }
 
 // DefaultPreferencesPath returns the OS-appropriate path for persisting local preferences.

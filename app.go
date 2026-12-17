@@ -22,7 +22,9 @@ import (
 	"github.com/frontier-reapers/reapers-helper/internal/arsenal"
 	"github.com/frontier-reapers/reapers-helper/internal/config"
 	"github.com/frontier-reapers/reapers-helper/internal/fitting"
+	"github.com/frontier-reapers/reapers-helper/internal/fitwatch"
 	"github.com/frontier-reapers/reapers-helper/internal/ghost"
+	"github.com/frontier-reapers/reapers-helper/internal/intel"
 	"github.com/frontier-reapers/reapers-helper/internal/keychain"
 	"github.com/frontier-reapers/reapers-helper/internal/oauth"
 	"github.com/frontier-reapers/reapers-helper/internal/syncer"
@@ -42,6 +44,8 @@ type AppState struct {
 	GrantedScopes     []string                  `json:"grantedScopes,omitempty"`
 	CharacterMismatch bool                      `json:"characterMismatch"`
 	MinimizeToTray    bool                      `json:"minimizeToTray"`
+	Settings          config.Settings           `json:"settings"`
+	FitPrompt         *fitwatch.Prompt          `json:"fitPrompt,omitempty"`
 	CLIEnvOverride    bool                      `json:"cliEnvOverride"`
 	Sync              syncer.Status             `json:"sync"`
 	Update            updater.Status            `json:"update"`
@@ -71,6 +75,15 @@ type App struct {
 	ghost    *ghost.Client
 	sync     *syncer.Syncer
 	updater  *updater.Updater
+	prefill  *intel.Prefill
+	fitwatch *fitwatch.Watcher
+
+	fitPrompt     *fitwatch.Prompt
+	lastFitCheck  time.Time
+	openURLFn     func(string) error
+	readWindowFn  func() (windowReading, bool)
+	setPositionFn func(x, y int)
+	screenSizeFn  func() (int, int)
 
 	mu               sync.Mutex
 	prefsMu          sync.Mutex
@@ -139,6 +152,12 @@ func newAppWithDeps(
 		updater:     upd,
 		proc:        proc,
 		startTrayFn: tray.Start,
+	}
+	if ghostClient != nil {
+		a.prefill = intel.NewPrefill(ghostClient, nil)
+		if apiClient != nil {
+			a.fitwatch = fitwatch.New(ghostClient, apiClient)
+		}
 	}
 	if upd != nil {
 		upd.SetOnStatus(func(_ updater.Status) {
@@ -296,6 +315,9 @@ func (a *App) startup(ctx context.Context) {
 
 	go a.restoreSession(loopCtx)
 	go a.sync.Run(loopCtx)
+	a.applySettings(a.settings())
+	a.restoreWindowPosition()
+	go a.runFitWatch(loopCtx)
 	if a.updater != nil {
 		a.updater.SetOnRestart(func() {
 			a.Quit()
@@ -310,8 +332,10 @@ func (a *App) startup(ctx context.Context) {
 // beforeClose intercepts window close requests and minimizes to the system tray
 // unless Quit has been explicitly requested or minimize-to-tray is disabled/unavailable.
 func (a *App) beforeClose(_ context.Context) bool {
+	a.SaveWindowState()
+	minimize := a.settings().MinimizeToTray
 	a.mu.Lock()
-	shouldHide := !a.quitting && a.cfg.MinimizeToTray && a.trayActive
+	shouldHide := !a.quitting && minimize && a.trayActive
 	hide := a.hideWindowFn
 	a.mu.Unlock()
 	if shouldHide {
@@ -341,6 +365,7 @@ func (a *App) ShowWindow() {
 
 // Quit explicitly terminates Reapers Helper instead of minimizing to the tray.
 func (a *App) Quit() {
+	a.SaveWindowState()
 	a.mu.Lock()
 	a.quitting = true
 	quit := a.quitFn
@@ -444,6 +469,7 @@ func (a *App) restoreSession(ctx context.Context) {
 // GetState returns the current application connection, identity, sync, and update status.
 func (a *App) GetState() AppState {
 	syncSt := a.sync.Status()
+	settings := a.settings()
 	updSt := updater.Status{
 		State:          "disabled",
 		CurrentVersion: version.Version,
@@ -472,7 +498,9 @@ func (a *App) GetState() AppState {
 		Account:           acctCopy,
 		GrantedScopes:     a.oauthMgr.GrantedScopes(),
 		CharacterMismatch: mismatch,
-		MinimizeToTray:    a.cfg.MinimizeToTray && a.trayActive,
+		MinimizeToTray:    settings.MinimizeToTray && a.trayActive,
+		Settings:          settings,
+		FitPrompt:         a.fitPromptCopyLocked(),
 		CLIEnvOverride:    strings.TrimSpace(a.cfg.GhostCLI) != "",
 		Sync:              syncSt,
 		Update:            updSt,
@@ -784,6 +812,7 @@ func (a *App) SubmitCurrentFit(input FitSubmitInput) (*arsenal.SavedFittingSumma
 		log.Printf("ERROR submit fit: %v", err)
 		return nil, err
 	}
+	a.markFitSubmitted(insp)
 	return saved, nil
 }
 

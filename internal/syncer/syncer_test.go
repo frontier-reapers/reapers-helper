@@ -37,6 +37,20 @@ type fakeGhost struct {
 	infoByID   map[string]*ghost.SystemMapInfo
 	infoErr    error
 	kills      map[string]any
+	messages   map[string]any
+	callErr    error
+	calls      []string
+}
+
+func (g *fakeGhost) Call(_ context.Context, _ string, command string, _ map[string]any) (map[string]any, error) {
+	g.calls = append(g.calls, command)
+	if g.callErr != nil {
+		return nil, g.callErr
+	}
+	if command == "list_game_messages" {
+		return g.messages, nil
+	}
+	return map[string]any{}, nil
 }
 
 func (g *fakeGhost) CLI() ghost.ResolvedCLI {
@@ -104,6 +118,16 @@ type fakeArsenal struct {
 	createdSurv int
 	createdConn int
 	createdKm   int
+	miningLogs  []string
+	miningErr   error
+}
+
+func (a *fakeArsenal) SubmitMiningLog(_ context.Context, sub arsenal.MiningLogSubmission) (*arsenal.MiningLogReceipt, error) {
+	if a.miningErr != nil {
+		return nil, a.miningErr
+	}
+	a.miningLogs = append(a.miningLogs, sub.RawLog)
+	return &arsenal.MiningLogReceipt{Inserted: strings.Count(sub.RawLog, "\n") + 1}, nil
 }
 
 func (a *fakeArsenal) GetWorlds(context.Context) (*arsenal.WorldCatalog, error) {
@@ -649,4 +673,76 @@ func TestSyncerSurveyErrorIncludesSystemContextAndPreservesWorldChanged(t *testi
 			t.Errorf("expected LastError to mention world_changed, got %q", st.LastError)
 		}
 	})
+}
+
+func newKillSyncer(gh *fakeGhost, ar *fakeArsenal, scopes fakeScopes) *Syncer {
+	s := New(Options{
+		ProcChecker:         &fakeProc{running: true},
+		Ghost:               gh,
+		Arsenal:             ar,
+		Scopes:              scopes,
+		PollInterval:        30 * time.Second,
+		ClientCheckInterval: 10 * time.Second,
+	})
+	s.SetAuthenticated(true, "Reaper One")
+	return s
+}
+
+func TestSyncerShowsUnmappedKillSchemasInStatus(t *testing.T) {
+	gh := &fakeGhost{
+		clients: []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+		kills: map[string]any{"kills": []any{
+			map[string]any{"id": "weird-1", "when": "yesterday", "victim": map[string]any{"name": "A"}},
+		}},
+	}
+	s := newKillSyncer(gh, &fakeArsenal{}, fakeScopes{"killboard:write": true})
+	st := s.SyncOnce(context.Background())
+	if len(st.UnmappedKills) == 0 {
+		t.Fatalf("expected unmapped kill reports in status, got %+v", st)
+	}
+	u := st.UnmappedKills[0]
+	if u.Kind != "kills" || u.Signature == "" || !strings.Contains(u.Sample, "weird-1") || !strings.Contains(st.KillmailNote, "unmapped") {
+		t.Fatalf("unexpected unmapped detail: %+v note=%q", u, st.KillmailNote)
+	}
+	if again := s.SyncOnce(context.Background()); len(again.UnmappedKills) == 0 {
+		t.Fatalf("unmapped reports must stay visible across polls")
+	}
+}
+
+func TestSyncerPushesMiningLogsOnceAndReportsFailures(t *testing.T) {
+	gh := &fakeGhost{
+		clients: []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+		messages: map[string]any{"messages": []any{
+			map[string]any{"time": float64(1781000000), "kind": "info", "text": "You mined 24 units of Inkstone"},
+			map[string]any{"time": float64(1781000005), "kind": "info", "text": "You mined 18 units of Peridotite"},
+			map[string]any{"time": float64(1781000006), "kind": "info", "text": "Warp declined"},
+		}},
+	}
+	ar := &fakeArsenal{}
+	s := newKillSyncer(gh, ar, fakeScopes{"industry:write": true})
+	st := s.SyncOnce(context.Background())
+	if st.MiningSynced != 2 || len(ar.miningLogs) != 1 || !strings.Contains(ar.miningLogs[0], "(mining) You mined 24 units of Inkstone") {
+		t.Fatalf("mining not pushed: st=%+v logs=%v", st, ar.miningLogs)
+	}
+
+	// Same window again only resubmits the boundary second (server dedupes); the older line is not resent.
+	s.SyncOnce(context.Background())
+	if len(ar.miningLogs) != 2 || strings.Contains(ar.miningLogs[1], "Inkstone") {
+		t.Fatalf("expected only the newest-second line to be resent, got %v", ar.miningLogs)
+	}
+
+	// A failed upload leaves the watermark alone and surfaces a note.
+	ar.miningErr = errors.New("boom")
+	failing := newKillSyncer(gh, ar, fakeScopes{"industry:write": true})
+	st = failing.SyncOnce(context.Background())
+	if st.MiningSynced != 0 || !strings.Contains(st.MiningNote, "boom") {
+		t.Fatalf("upload failure not surfaced: %+v", st)
+	}
+
+	// Without the scope Ghost is never asked for messages.
+	gh.calls = nil
+	newKillSyncer(gh, &fakeArsenal{}, fakeScopes{}).SyncOnce(context.Background())
+	if len(gh.calls) != 0 {
+		t.Fatalf("list_game_messages must not run without industry:write, calls=%v", gh.calls)
+	}
 }

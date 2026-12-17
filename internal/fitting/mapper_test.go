@@ -1,6 +1,7 @@
 package fitting
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/frontier-reapers/reapers-helper/internal/arsenal"
@@ -244,5 +245,23 @@ func TestBuildFromSnapshotDefersMissingSectionsOrPlacement(t *testing.T) {
 	}, "", "")
 	if insp2.CanSubmit || len(insp2.SkippedModules) != 1 {
 		t.Fatalf("expected deferred due to missing coordinates, got %+v", insp2)
+	}
+}
+
+func TestBuildFromSnapshotReportsUnsupportedHullSections(t *testing.T) {
+	snap := &ghost.ShipSnapshot{
+		ShipState: map[string]any{"ship_name": "Mystery", "type_name": "Assembly"},
+		Sections: map[string]any{"sections": []any{
+			map[string]any{"section_id": 1, "type_id": 98357, "type_name": "Exclave General Root 02", "root": true},
+			map[string]any{"section_id": 2, "type_id": 987654321, "type_name": "Brand New Hull Section"},
+		}},
+		Modules: map[string]any{"modules": []any{}},
+	}
+	insp := BuildFromSnapshot(snap, "", "")
+	if insp.CanSubmit || len(insp.Unsupported) != 1 || insp.Unsupported[0] != "Brand New Hull Section (type 987654321)" {
+		t.Fatalf("unsupported section not reported: %+v", insp)
+	}
+	if !strings.Contains(insp.DeferredReason, "Unsupported hull/assembly") {
+		t.Fatalf("reason = %q", insp.DeferredReason)
 	}
 }
