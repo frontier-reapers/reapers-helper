@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -11,7 +12,7 @@ func TestPreferencesLoadMissingAndCorrupt(t *testing.T) {
 	dir := t.TempDir()
 
 	missing := LoadPreferences(filepath.Join(dir, "missing.json"))
-	if missing != (Preferences{}) {
+	if !reflect.DeepEqual(missing, Preferences{}) {
 		t.Fatalf("missing file returned %+v, want empty", missing)
 	}
 
@@ -20,11 +21,11 @@ func TestPreferencesLoadMissingAndCorrupt(t *testing.T) {
 		t.Fatalf("write corrupt file: %v", err)
 	}
 	corrupt := LoadPreferences(corruptPath)
-	if corrupt != (Preferences{}) {
+	if !reflect.DeepEqual(corrupt, Preferences{}) {
 		t.Fatalf("corrupt file returned %+v, want empty", corrupt)
 	}
 
-	if empty := LoadPreferences(""); empty != (Preferences{}) {
+	if empty := LoadPreferences(""); !reflect.DeepEqual(empty, Preferences{}) {
 		t.Fatalf("empty path returned %+v, want empty", empty)
 	}
 }
@@ -45,7 +46,7 @@ func TestPreferencesSaveAndLoadRoundTrip(t *testing.T) {
 	}
 
 	got := LoadPreferences(path)
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("LoadPreferences = %+v, want %+v", got, want)
 	}
 
@@ -54,7 +55,7 @@ func TestPreferencesSaveAndLoadRoundTrip(t *testing.T) {
 		t.Fatalf("SavePreferences overwrite: %v", err)
 	}
 	got2 := LoadPreferences(path)
-	if got2 != updated {
+	if !reflect.DeepEqual(got2, updated) {
 		t.Fatalf("LoadPreferences after overwrite = %+v, want %+v", got2, updated)
 	}
 

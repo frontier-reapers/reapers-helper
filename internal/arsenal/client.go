@@ -460,6 +460,49 @@ func (c *Client) SubmitKillmail(ctx context.Context, rawText string) (*KillmailS
 	return &out, nil
 }
 
+// MiningLogSubmission is the body of POST /api/industry/yields for raw gamelog lines.
+type MiningLogSubmission struct {
+	RawLog          string `json:"rawLog"`
+	SolarSystemName string `json:"solarSystemName,omitempty"`
+	Source          string `json:"source"`
+}
+
+// MiningLogReceipt is the response of POST /api/industry/yields.
+type MiningLogReceipt struct {
+	Inserted   int `json:"inserted"`
+	Duplicates int `json:"duplicates"`
+}
+
+// SubmitMiningLog uploads raw (mining) gamelog lines via POST /api/industry/yields.
+func (c *Client) SubmitMiningLog(ctx context.Context, sub MiningLogSubmission) (*MiningLogReceipt, error) {
+	if sub.Source == "" {
+		sub.Source = "helper"
+	}
+	var out MiningLogReceipt
+	if err := c.doJSON(ctx, http.MethodPost, "/api/industry/yields", nil, sub, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// FittingDetail matches GET /api/fittings/{id} (the fields needed to compare fits).
+type FittingDetail struct {
+	SavedFittingSummary
+	SchemaVersion int                 `json:"schemaVersion"`
+	Layout        *FittingLayout      `json:"layout"`
+	Links         []FittingModuleLink `json:"links"`
+	Items         []FittingItem       `json:"items"`
+}
+
+// GetFitting fetches one saved fitting via GET /api/fittings/{id}.
+func (c *Client) GetFitting(ctx context.Context, id string) (*FittingDetail, error) {
+	var out FittingDetail
+	if err := c.doJSON(ctx, http.MethodGet, "/api/fittings/"+url.PathEscape(id), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ListFittings fetches saved tribe fittings via GET /api/fittings.
 func (c *Client) ListFittings(ctx context.Context) ([]SavedFittingSummary, error) {
 	var resp struct {

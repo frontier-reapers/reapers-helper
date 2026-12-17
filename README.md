@@ -13,9 +13,15 @@ Built with **Go** and **Wails v2** (native OS WebView: WebView2 on Windows, WKWe
 - **Minimize to system tray on close**: Closing the window hides Reapers Helper to the system tray by default (`REAPERS_HELPER_MINIMIZE_TO_TRAY=true`) so background syncing keeps running. Use the tray icon menu (**Show Reapers Helper** / **Quit Reapers Helper**) or the **Quit** button in the top bar to exit completely.
 - **Transparent OAuth 2.1 + PKCE sign-in**: Authenticates via your system browser against [Reapers Arsenal](https://arsenal.reapers.win) (`https://arsenal.reapers.win`, overridable via `REAPERS_ARSENAL_ORIGIN` for local dev), displays the connected EVE Frontier wallet and submission character, and stores all OAuth tokens exclusively in your **OS keychain** (Windows Credential Manager, macOS Keychain, Linux Secret Service).
 - **Background Map & Killmail Sync**: Syncs discovered star-map systems, system survey metadata, stargate connections, and (where documented) kill reports to Reapers Arsenal.
+- **Industry mining sync**: With the `industry:write` scope, new `You mined N units of <ore>` messages from the in-game log (`list_game_messages`) are pushed to the Reapers Arsenal Industry yield log as `(mining)` gamelog lines. Re-sent lines are deduplicated server-side.
+- **Unmapped kill reports**: Kill reports the helper cannot convert to a killmail are listed under **Background Sync -> Unmapped kill reports** with the reason, field names and a size-bounded JSON sample (copyable) so the schema can be mapped.
+- **Logs**: Failures are written to `<user config dir>/reapers-helper/reapers-helper.log` (rotated at 2 MiB; override with `REAPERS_HELPER_LOG_FILE`). Click **Logs** in the top bar to read the latest entries, copy them, or open the log folder.
+- **Fit prompt**: Every 10 minutes by default (configurable), if your current ship fit is not already saved on Reapers Arsenal (any tribe fitting with identical hull and module placement counts), a banner asks whether to submit it now. **Not now** hides it for this session; **Don't ask again for this fit** remembers it. If the hull/assembly is not in the Reapers Arsenal fitting catalog, the banner explains this and offers a prefilled GitHub bug/feature request.
+- **Settings**: The **Settings** button edits the fit check interval, SITREP pre-fill refresh, background sync interval, the fit prompt toggle and minimize-to-tray. Values are saved to `preferences.json` in the same folder as the log file.
+- **Window memory**: The window size, position and maximised state are restored on startup (the position is relative to the monitor the window opens on and is clamped to stay visible).
 - **Basic Helper Actions**:
   - **Submit Current Fit**: Reads active ship sections, modules, and links via GhostProtocol (`list_sections`, `list_modules`, `list_module_links`), maps arbitrary composite hulls against the embedded Stillness static catalog (`v3` schema), previews them on demand in a 3D Three.js modal (**Preview**), and submits to Reapers Arsenal.
-  - **Submit Intel SITREP**: Basic submission-only form (no SITREP viewer) pre-linked to your current solar system.
+  - **Submit Intel SITREP**: Basic submission-only form (no SITREP viewer) pre-linked to your current solar system. While the panel is open, the observed time and a suggested observed fact (from `list_nearby` and `list_visible_structures`) refresh automatically, reading GhostProtocol at most once per minute; anything you have typed is never overwritten.
 - **Automatic Self-Updates**: Release builds check official GitHub Releases for `frontier-reapers/reapers-helper` at most once every 4 hours (persisted across restarts, using conditional `ETag` requests), verify the downloaded binary's SHA-256 checksum against the release checksum asset, replace the executable, and relaunch automatically. Local `"dev"` builds skip auto-update checks.
 
 ## Installation & Setup
@@ -93,7 +99,7 @@ Reapers Helper reads ship and star-map telemetry exclusively through the local `
 - **Zero hidden telemetry**: Reapers Helper talks only to your local `ghostprotocol` CLI, the configured Reapers Arsenal origin, and (at most once every 4 hours in release builds, unless disabled) GitHub Releases (`api.github.com` / `github.com` / `*.githubusercontent.com`) to check for and verify application updates.
 - **OS Keychain only**: Refresh and access tokens are never written to plaintext files or logs.
 - **Logging out revokes access**: Clicking **Log Out** sends RFC 7009 token revocation to `/api/oauth/revoke` and deletes the keychain entry.
-- **Exact OAuth scopes requested**: `account:read map:read map:write killboard:read killboard:write fittings:read fittings:write intel:read intel:write` (you can inspect and narrow scopes on the Reapers Arsenal consent screen).
+- **Exact OAuth scopes requested**: `account:read map:read map:write killboard:read killboard:write fittings:read fittings:write intel:read intel:write industry:write` (you can inspect and narrow scopes on the Reapers Arsenal consent screen).
 
 ## Environment Variables
 

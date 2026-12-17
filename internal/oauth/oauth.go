@@ -27,7 +27,7 @@ import (
 )
 
 // DefaultScopes are the delegated Member API scopes requested by Reapers Helper.
-const DefaultScopes = "account:read map:read map:write killboard:read killboard:write fittings:read fittings:write intel:read intel:write"
+const DefaultScopes = "account:read map:read map:write killboard:read killboard:write fittings:read fittings:write intel:read intel:write industry:write"
 
 const (
 	registeredLoopbackURI = "http://127.0.0.1/callback"

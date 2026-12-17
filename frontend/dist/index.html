@@ -22,6 +22,8 @@
     <div class="auth-actions">
       <button id="btn-login" class="btn btn-primary" type="button">Log In</button>
       <button id="btn-logout" class="btn btn-secondary" type="button" hidden>Log Out</button>
+      <button id="btn-settings" class="btn btn-secondary" type="button" title="Change Reapers Helper settings" aria-label="Settings">Settings</button>
+      <button id="btn-logs" class="btn btn-secondary" type="button" title="Show the Reapers Helper log file" aria-label="Show logs">Logs</button>
       <button id="btn-quit" class="btn btn-danger" type="button" title="Quit Reapers Helper completely" aria-label="Quit Reapers Helper">Quit</button>
     </div>
   </header>
@@ -33,6 +35,19 @@
       <span id="circuit-banner-detail" class="circuit-banner-detail mono"></span>
     </div>
     <button id="btn-rearm-banner" class="btn btn-primary btn-sm" type="button">Re-arm</button>
+  </div>
+
+  <div id="fit-prompt-banner" class="alert alert-info circuit-banner" role="status" aria-live="polite" hidden>
+    <div class="circuit-banner-body">
+      <strong id="fit-prompt-title"></strong>
+      <span id="fit-prompt-detail" class="circuit-banner-detail mono"></span>
+    </div>
+    <div class="btn-group">
+      <button id="btn-fit-prompt-submit" class="btn btn-primary btn-sm" type="button">Submit now</button>
+      <button id="btn-fit-prompt-report" class="btn btn-primary btn-sm" type="button" hidden>Report on GitHub</button>
+      <button id="btn-fit-prompt-later" class="btn btn-secondary btn-sm" type="button">Not now</button>
+      <button id="btn-fit-prompt-never" class="btn btn-secondary btn-sm" type="button">Don't ask again for this fit</button>
+    </div>
   </div>
 
   <main class="grid">
@@ -101,6 +116,13 @@
         <p id="sync-message" class="status-line" role="status" aria-live="polite">Idle</p>
         <div id="sync-error" class="alert alert-error" role="alert" hidden></div>
         <div id="killmail-note" class="alert alert-info" role="status" aria-live="polite" hidden></div>
+        <details id="unmapped-kills" class="diag" hidden>
+          <summary id="unmapped-kills-summary">Unmapped kill reports</summary>
+          <p class="muted small">These reports from GhostProtocol could not be converted to a killmail. Copy the details to help map the schema.</p>
+          <div class="btn-group"><button id="btn-copy-unmapped" class="btn btn-secondary btn-sm" type="button">Copy details</button></div>
+          <div id="unmapped-kills-list"></div>
+        </details>
+        <div id="mining-note" class="alert alert-warn" role="status" aria-live="polite" hidden></div>
 
         <dl class="kv kv-compact">
           <dt>Active World</dt>
@@ -116,6 +138,7 @@
           <div class="counter"><span id="cnt-surveys" class="mono">0</span><small>Surveys</small></div>
           <div class="counter"><span id="cnt-gates" class="mono">0</span><small>Gates</small></div>
           <div class="counter"><span id="cnt-kills" class="mono">0</span><small>Killmails</small></div>
+          <div class="counter"><span id="cnt-mining" class="mono">0</span><small>Mining</small></div>
         </div>
       </div>
     </section>
@@ -163,6 +186,7 @@
         <span id="sitrep-system-pill" class="mono muted small">System: none</span>
       </div>
       <div id="panel-body-sitrep" class="card-body">
+        <p id="sitrep-prefill-note" class="muted small" hidden></p>
         <form id="sitrep-form" class="form">
           <label>
             <span>Observed Fact *</span>
@@ -212,6 +236,65 @@
       <div class="modal-canvas-wrap">
         <canvas id="fit-preview-canvas" role="img" aria-label="Interactive 3D preview of the current ship fitting"></canvas>
       </div>
+    </div>
+  </div>
+
+  <div id="settings-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-card modal-card-settings">
+      <div class="modal-head">
+        <div>
+          <h3 id="settings-title">Settings</h3>
+          <span id="settings-path" class="mono muted small"></span>
+        </div>
+        <button id="btn-settings-close" class="btn btn-secondary btn-sm" type="button">Close</button>
+      </div>
+      <form id="settings-form" class="form settings-form">
+        <label class="check-row">
+          <input id="set-fit-enabled" type="checkbox">
+          <span>Prompt me to submit my current fit when it is not on Reapers Arsenal</span>
+        </label>
+        <label>
+          <span>Fit check interval (minutes, 1–240)</span>
+          <input id="set-fit-minutes" type="number" min="1" max="240" step="1" required>
+        </label>
+        <label>
+          <span>SITREP pre-fill refresh (seconds, 60–3600)</span>
+          <input id="set-sitrep-seconds" type="number" min="60" max="3600" step="1" required>
+        </label>
+        <label>
+          <span>Background sync interval (seconds, 15–600)</span>
+          <input id="set-sync-seconds" type="number" min="15" max="600" step="1" required>
+        </label>
+        <label class="check-row">
+          <input id="set-minimize-tray" type="checkbox">
+          <span>Minimize to the system tray when the window is closed</span>
+        </label>
+        <p class="muted small">Longer intervals use less CPU and memory. Settings are saved to the file shown above.</p>
+        <div class="btn-group">
+          <button id="btn-settings-save" class="btn btn-primary" type="submit">Save</button>
+          <button id="btn-settings-reset" class="btn btn-secondary" type="button">Reset to defaults</button>
+          <button id="btn-settings-cancel" class="btn btn-secondary" type="button">Cancel</button>
+        </div>
+        <div id="settings-feedback" class="alert" role="status" aria-live="polite" hidden></div>
+      </form>
+    </div>
+  </div>
+
+  <div id="logs-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="logs-title">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-head">
+        <div>
+          <h3 id="logs-title">Reapers Helper Logs</h3>
+          <span id="logs-path" class="mono muted small"></span>
+        </div>
+        <div class="btn-group">
+          <button id="btn-logs-refresh" class="btn btn-secondary btn-sm" type="button">Refresh</button>
+          <button id="btn-logs-copy" class="btn btn-secondary btn-sm" type="button">Copy</button>
+          <button id="btn-logs-folder" class="btn btn-secondary btn-sm" type="button">Open Folder</button>
+          <button id="btn-logs-close" class="btn btn-secondary btn-sm" type="button">Close</button>
+        </div>
+      </div>
+      <pre id="logs-text" class="logs-text mono" tabindex="0"></pre>
     </div>
   </div>
 
