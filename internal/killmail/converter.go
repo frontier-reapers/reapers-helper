@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -179,8 +180,11 @@ func victimOf(m map[string]any) victimInfo {
 	if v.name == "" {
 		v.name = firstString(m, "victim_name", "victim")
 	}
+	if v.corp == "" {
+		v.corp = firstString(m, "victim_corp", "victim_corporation")
+	}
 	if v.ship == "" {
-		v.ship = firstString(m, "ship", "ship_name", "destroyed_ship")
+		v.ship = firstString(m, "victim_ship", "victim_ship_name", "ship", "ship_name", "destroyed_ship")
 	}
 	if v.damageTaken == 0 {
 		v.damageTaken = intVal(m["damage_taken"])
@@ -385,13 +389,20 @@ func formatTimestamp(candidates ...any) string {
 			if n, err := v.Int64(); err == nil && n > 0 {
 				return unixToCarbon(n)
 			}
+			if f, err := v.Float64(); err == nil && f > 0 && f < 1e18 {
+				return unixToCarbon(int64(f))
+			}
 		case float64:
-			if v > 0 {
+			if v > 0 && v < 1e18 {
 				return unixToCarbon(int64(v))
 			}
 		case int64:
 			if v > 0 {
 				return unixToCarbon(v)
+			}
+		case int:
+			if v > 0 {
+				return unixToCarbon(int64(v))
 			}
 		}
 	}
@@ -482,6 +493,9 @@ func intVal(candidates ...any) int {
 		case json.Number:
 			if i, err := x.Int64(); err == nil {
 				return int(i)
+			}
+			if f, err := x.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && math.Abs(f) < 1e15 {
+				return int(f)
 			}
 		case string:
 			if i, err := strconv.Atoi(strings.TrimSpace(x)); err == nil {

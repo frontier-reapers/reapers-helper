@@ -1,6 +1,7 @@
 package killmail
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -89,5 +90,146 @@ func TestExtractDetailedReportsUnmappedSchemas(t *testing.T) {
 	}
 	if got := ExtractDetailed(map[string]any{}); len(got.Unmapped) != 0 {
 		t.Fatalf("empty response is not an error: %+v", got)
+	}
+}
+
+func TestExtractGhostReportWithUseNumberFloatTimestampAndFlatVictimShip(t *testing.T) {
+	raw := `{
+		"kills": [
+			{
+				"attackers": [
+					{
+						"character_id": 2112120508,
+						"damage": 2100,
+						"final_blow": true,
+						"name": "Tauriskus",
+						"ship": "Assembly",
+						"weapon": "Cutting Laser"
+					}
+				],
+				"damage_taken": 2100,
+				"items": [],
+				"kill_id": 1214,
+				"kill_time": 1797699847.0,
+				"solar_system_id": 30019815,
+				"solar_system_name": "F5K|221",
+				"victim_id": 2112120207,
+				"victim_name": "Scotch",
+				"victim_ship": "Assembly"
+			},
+			{
+				"attackers": [
+					{
+						"character_id": 2112120508,
+						"damage": 1293,
+						"final_blow": true,
+						"name": "Tauriskus",
+						"ship": "Assembly",
+						"weapon": "Cutting Laser"
+					}
+				],
+				"damage_taken": 1293,
+				"items": [
+					{"destroyed": 3, "dropped": 0, "type_id": 95324, "type_name": "Fuel Bay"},
+					{"destroyed": 0, "dropped": 1, "type_id": 95324, "type_name": "Fuel Bay"},
+					{"destroyed": 1, "dropped": 0, "type_id": 95326, "type_name": "Thruster"},
+					{"destroyed": 0, "dropped": 1, "type_id": 95326, "type_name": "Thruster"},
+					{"destroyed": 1, "dropped": 0, "type_id": 98614, "type_name": "Headlight"}
+				],
+				"kill_id": 1030,
+				"kill_time": 1797629235.0,
+				"solar_system_id": 30019815,
+				"solar_system_name": "F5K|221",
+				"victim_id": 2112121219,
+				"victim_name": "Ditch",
+				"victim_ship": "Assembly"
+			}
+		]
+	}`
+
+	var resp map[string]any
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&resp); err != nil {
+		t.Fatalf("decode json: %v", err)
+	}
+
+	res := ExtractDetailed(resp)
+	if len(res.Unmapped) != 0 || len(res.Candidates) != 2 {
+		t.Fatalf("got %d candidates, %d unmapped: %+v", len(res.Candidates), len(res.Unmapped), res.Unmapped)
+	}
+
+	first := res.Candidates[0]
+	if first.DedupeKey != "id:1214" {
+		t.Fatalf("first DedupeKey = %q, want %q", first.DedupeKey, "id:1214")
+	}
+	for _, want := range []string{
+		"2026.12.19 17:04:07",
+		"Victim: Scotch",
+		"Destroyed: Assembly",
+		"System: F5K|221",
+		"Damage Taken: 2100",
+		"Name: Tauriskus (laid the final blow)",
+		"Ship: Assembly",
+		"Weapon: Cutting Laser",
+		"Damage Done: 2100",
+	} {
+		if !strings.Contains(first.RawText, want) {
+			t.Fatalf("first kill missing %q in:\n%s", want, first.RawText)
+		}
+	}
+
+	second := res.Candidates[1]
+	if second.DedupeKey != "id:1030" {
+		t.Fatalf("second DedupeKey = %q, want %q", second.DedupeKey, "id:1030")
+	}
+	for _, want := range []string{
+		"2026.12.18 21:27:15",
+		"Victim: Ditch",
+		"Destroyed: Assembly",
+		"System: F5K|221",
+		"Damage Taken: 1293",
+		"Name: Tauriskus (laid the final blow)",
+		"Ship: Assembly",
+		"Weapon: Cutting Laser",
+		"Damage Done: 1293",
+		"Destroyed items:\nFuel Bay, Qty: 3\nThruster\nHeadlight",
+		"Dropped items:\nFuel Bay\nThruster",
+	} {
+		if !strings.Contains(second.RawText, want) {
+			t.Fatalf("second kill missing %q in:\n%s", want, second.RawText)
+		}
+	}
+}
+
+func TestFormatTimestampAndIntValJSONNumberEdgeCases(t *testing.T) {
+	if got := formatTimestamp(json.Number("1797699847.75")); got != "2026.12.19 17:04:07" {
+		t.Fatalf("fractional seconds = %q, want %q", got, "2026.12.19 17:04:07")
+	}
+	if got := formatTimestamp(json.Number("1797699847000.0")); got != "2026.12.19 17:04:07" {
+		t.Fatalf("float milliseconds = %q, want %q", got, "2026.12.19 17:04:07")
+	}
+	for _, bad := range []any{
+		json.Number("0"),
+		json.Number("0.0"),
+		json.Number("-1797699847.0"),
+		json.Number("not-a-number"),
+		json.Number("1e20"),
+	} {
+		if got := formatTimestamp(bad); got != "" {
+			t.Fatalf("formatTimestamp(%v) = %q, want empty", bad, got)
+		}
+	}
+	if got := formatTimestamp(1797699847); got != "2026.12.19 17:04:07" {
+		t.Fatalf("int timestamp = %q, want %q", got, "2026.12.19 17:04:07")
+	}
+	if got := intVal(json.Number("2100.0")); got != 2100 {
+		t.Fatalf("intVal(2100.0) = %d, want 2100", got)
+	}
+	if got := intVal(json.Number("not-a-number")); got != 0 {
+		t.Fatalf("intVal(invalid) = %d, want 0", got)
+	}
+	if got := intVal(json.Number("1e20")); got != 0 {
+		t.Fatalf("intVal(overflow) = %d, want 0", got)
 	}
 }

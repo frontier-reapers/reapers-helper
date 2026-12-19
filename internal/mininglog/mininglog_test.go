@@ -1,6 +1,7 @@
 package mininglog
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -45,5 +46,30 @@ func TestParseAcceptsOnlyArrayContainerAndBatches(t *testing.T) {
 	batches := Batches(lines, 200)
 	if len(batches) != 3 || len(batches[2]) != 50 {
 		t.Fatalf("batches = %d (last %d)", len(batches), len(batches[len(batches)-1]))
+	}
+}
+
+func TestParseWithUseNumberFloatTimestamp(t *testing.T) {
+	raw := `{"messages": [
+		{"time": 1781000030.0, "kind": "info", "text": "You mined 24 units of Inkstone"},
+		{"time": 0.0, "kind": "info", "text": "You mined 5 units of Ghost"},
+		{"time": -10.0, "kind": "info", "text": "You mined 5 units of Neg"}
+	]}`
+	var resp map[string]any
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&resp); err != nil {
+		t.Fatalf("decode json: %v", err)
+	}
+	msgs := Parse(resp)
+	if len(msgs) != 3 {
+		t.Fatalf("Parse = %d messages, want 3", len(msgs))
+	}
+	lines, newest := Lines(msgs, 0)
+	if len(lines) != 1 || newest != 1781000030 {
+		t.Fatalf("Lines = %v newest=%d, want 1 line and newest=1781000030", lines, newest)
+	}
+	if !strings.HasPrefix(lines[0], "[ 2026.06.09 ") || !strings.HasSuffix(lines[0], "(mining) You mined 24 units of Inkstone") {
+		t.Fatalf("unexpected line %q", lines[0])
 	}
 }

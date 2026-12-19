@@ -70,12 +70,17 @@ func findRows(resp map[string]any) []any {
 func unixSeconds(v any) int64 {
 	switch x := v.(type) {
 	case float64:
-		return normalizeUnix(int64(x))
+		if x > 0 && x < 1e18 {
+			return normalizeUnix(int64(x))
+		}
 	case int64:
 		return normalizeUnix(x)
 	case json.Number:
 		if n, err := x.Int64(); err == nil {
 			return normalizeUnix(n)
+		}
+		if f, err := x.Float64(); err == nil && f > 0 && f < 1e18 {
+			return normalizeUnix(int64(f))
 		}
 	}
 	return 0
