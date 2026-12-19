@@ -19,6 +19,7 @@
 |   ├── internal/fitting     Live ship -> v3 fitting mapper     |
 |   ├── internal/killmail    Kill report -> Carbon converter    |
 |   ├── internal/syncer      Client-gated background syncer     |
+|   ├── internal/telemetry   Isolated presence, proximity & errors|
 |   ├── internal/version     Build-time release semver tag      |
 |   └── internal/updater     4h GitHub Releases self-updater    |
 +---------------------------------------------------------------+

@@ -88,10 +88,50 @@ func IsDuplicateKill(err error) bool {
 
 // AccountCharacter is returned by GET /api/account/character.
 type AccountCharacter struct {
-	CharacterID string `json:"character_id"`
-	Name        string `json:"name"`
-	Role        string `json:"role"`
-	Wallet      string `json:"wallet"`
+	CharacterID             string `json:"character_id"`
+	Name                    string `json:"name"`
+	Role                    string `json:"role"`
+	Wallet                  string `json:"wallet"`
+	TelemetryEligible       bool   `json:"telemetry_eligible"`
+	TelemetryConsentAt      *int64 `json:"telemetry_consent_at,omitempty"`
+	TelemetryConsentVersion string `json:"telemetry_consent_version,omitempty"`
+}
+
+// PresenceReportRequest matches PUT /api/telemetry/presence.
+type PresenceReportRequest struct {
+	Status          string `json:"status"`
+	SolarSystemID   string `json:"solarSystemId,omitempty"`
+	SolarSystemName string `json:"solarSystemName,omitempty"`
+	PausedUntil     *int64 `json:"pausedUntil,omitempty"`
+	HelperVersion   string `json:"helperVersion,omitempty"`
+}
+
+// ProximityPilot represents another opted-in tribe member in the same solar system.
+type ProximityPilot struct {
+	CharacterID     string `json:"characterId"`
+	GameID          string `json:"gameId"`
+	CharacterName   string `json:"characterName"`
+	SolarSystemID   string `json:"solarSystemId"`
+	SolarSystemName string `json:"solarSystemName"`
+	LastSeenAt      int64  `json:"lastSeenAt"`
+}
+
+// PresenceReportResponse is returned by PUT /api/telemetry/presence.
+type PresenceReportResponse struct {
+	OK         bool             `json:"ok"`
+	Status     string           `json:"status"`
+	ServerTime int64            `json:"serverTime"`
+	Proximity  []ProximityPilot `json:"proximity"`
+}
+
+// CollectionErrorRequest matches POST /api/telemetry/errors.
+type CollectionErrorRequest struct {
+	Category      string         `json:"category"`
+	ErrorCode     string         `json:"errorCode"`
+	Summary       string         `json:"summary"`
+	Detail        map[string]any `json:"detail,omitempty"`
+	HelperVersion string         `json:"helperVersion"`
+	Platform      string         `json:"platform"`
 }
 
 // WorldRecord describes an EVE Frontier world/cycle in Reapers Arsenal.
@@ -531,6 +571,27 @@ func (c *Client) SubmitSitrep(ctx context.Context, fence WorldFence, req SitrepS
 		return nil, err
 	}
 	return &out, nil
+}
+
+// ReportPresence reports online/offline/paused status via PUT /api/telemetry/presence
+// and returns same-system online pilots when proximity:read is granted.
+func (c *Client) ReportPresence(ctx context.Context, req PresenceReportRequest) (*PresenceReportResponse, error) {
+	var out PresenceReportResponse
+	if err := c.doJSON(ctx, http.MethodPut, "/api/telemetry/presence", nil, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RecordTelemetryConsent records explicit opt-in telemetry consent via POST /api/telemetry/consent.
+func (c *Client) RecordTelemetryConsent(ctx context.Context, consentVersion string) error {
+	payload := map[string]string{"version": consentVersion}
+	return c.doJSON(ctx, http.MethodPost, "/api/telemetry/consent", nil, payload, nil)
+}
+
+// ReportCollectionError submits a redacted diagnostic report via POST /api/telemetry/errors.
+func (c *Client) ReportCollectionError(ctx context.Context, req CollectionErrorRequest) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/telemetry/errors", nil, req, nil)
 }
 
 func worldHeaders(fence WorldFence, idempotencyKey string) map[string]string {

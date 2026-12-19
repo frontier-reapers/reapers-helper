@@ -68,6 +68,7 @@ type ScopeChecker interface {
 // Status is the observable snapshot rendered in the Reapers Helper GUI.
 type Status struct {
 	ClientRunning       bool                `json:"clientRunning"`
+	ClientSameLocation  bool                `json:"clientSameLocationCli"`
 	CLIPath             string              `json:"cliPath"`
 	CLIExists           bool                `json:"cliExists"`
 	CLIExplicit         bool                `json:"cliExplicit"`
@@ -115,6 +116,7 @@ type Options struct {
 	BackoffInitial         time.Duration
 	BackoffMax             time.Duration
 	OnStatus               func(Status)
+	OnCollectionError      func(category, errorCode, summary string, detail map[string]any)
 	Now                    func() time.Time
 }
 
@@ -131,6 +133,7 @@ type Syncer struct {
 	backoffInitial   time.Duration
 	backoffMax       time.Duration
 	onStatus         func(Status)
+	onError          func(category, errorCode, summary string, detail map[string]any)
 	now              func() time.Time
 
 	mu                sync.Mutex
@@ -195,6 +198,7 @@ func New(opts Options) *Syncer {
 		backoffInitial:   backoffInitial,
 		backoffMax:       backoffMax,
 		onStatus:         opts.OnStatus,
+		onError:          opts.OnCollectionError,
 		now:              nowFn,
 		status: Status{
 			CLIPath:     cli.Path,
@@ -510,19 +514,31 @@ func (s *Syncer) step(ctx context.Context, mode stepMode) {
 		running = s.proc.IsClientRunning()
 	}
 
-	if running && clientExePath != "" && s.resolveClientCLI != nil {
-		if cli, changed := s.resolveClientCLI(clientExePath); changed {
-			s.mu.Lock()
-			s.applyCLIStatusLocked(cli)
-			s.mu.Unlock()
+	sameLocation := false
+	if running && clientExePath != "" {
+		if s.resolveClientCLI != nil {
+			if cli, changed := s.resolveClientCLI(clientExePath); changed {
+				s.mu.Lock()
+				s.applyCLIStatusLocked(cli)
+				s.mu.Unlock()
+			}
+		}
+		s.mu.Lock()
+		activePath := s.status.CLIPath
+		server := s.status.Server
+		s.mu.Unlock()
+		if sib, ok := ghost.ResolveCLIFromClientExe(clientExePath, server); ok && sib.Exists && sameNormalizedPath(sib.Path, activePath) {
+			sameLocation = true
 		}
 	}
 
 	s.mu.Lock()
 	s.status.ClientRunning = running
+	s.status.ClientSameLocation = sameLocation
 	if !running {
 		s.status.GameClients = nil
 		s.status.SelectedPaired = false
+		s.status.ClientSameLocation = false
 		s.status.Syncing = false
 		if !s.status.CircuitOpen {
 			s.resetBackoffLocked()
@@ -836,6 +852,7 @@ func (s *Syncer) syncMapData(ctx context.Context, charName string) (string, erro
 			ok, err := s.syncSystemSurvey(ctx, fence, charName, target.entry, target.recID, fetchMapInfo)
 			if err != nil {
 				log.Printf("ERROR survey (%s / %s): %v", target.entry.Name, target.recID, err)
+				s.reportCollectionError("location", "survey_sync_failed", err.Error(), nil)
 				if arsenal.IsWorldChanged(err) {
 					return "", err
 				}
@@ -952,6 +969,7 @@ func (s *Syncer) syncKillmails(ctx context.Context, charName string) string {
 		resp, err := s.ghost.ListKillReports(ctx, charName, kind)
 		if err != nil {
 			log.Printf("ERROR killmail list_kill_reports (%s): %v", kind, err)
+			s.reportCollectionError("killmail", "list_kill_reports_failed", err.Error(), map[string]any{"kind": kind})
 			lastNote = "Killmail sync deferred: " + err.Error()
 			continue
 		}
@@ -998,6 +1016,11 @@ func (s *Syncer) logUnmappedOnce(u killmail.Unmapped) {
 	}
 	log.Printf("WARN killmail unmapped %s report (%s): %s; fields=%v; sample=%s",
 		u.Kind, u.Signature, u.Reason, u.Fields, strings.ReplaceAll(u.Sample, "\n", " "))
+	s.reportCollectionError("killmail", "unmapped_kill_report", u.Reason, map[string]any{
+		"kind":      u.Kind,
+		"signature": u.Signature,
+		"fields":    u.Fields,
+	})
 }
 
 func (s *Syncer) submitKillCandidates(ctx context.Context, candidates []killmail.Candidate) (int, string) {
@@ -1013,6 +1036,7 @@ func (s *Syncer) submitKillCandidates(ctx context.Context, candidates []killmail
 		_, err := s.arsenal.SubmitKillmail(ctx, cand.RawText)
 		if err != nil && !arsenal.IsDuplicateKill(err) {
 			log.Printf("ERROR killmail upload (%s): %v", cand.DedupeKey, err)
+			s.reportCollectionError("killmail", "killmail_upload_failed", err.Error(), nil)
 			note = "Killmail upload error: " + err.Error()
 			continue
 		}
@@ -1031,6 +1055,7 @@ func (s *Syncer) syncMining(ctx context.Context, charName string) string {
 	resp, err := s.ghost.Call(ctx, charName, "list_game_messages", map[string]any{"limit": 200})
 	if err != nil {
 		log.Printf("ERROR mining list_game_messages: %v", err)
+		s.reportCollectionError("mining", "list_game_messages_failed", err.Error(), nil)
 		s.setMiningNote("Mining sync deferred: " + err.Error())
 		return ""
 	}
@@ -1068,6 +1093,7 @@ func (s *Syncer) submitMiningBatches(ctx context.Context, lines []string, system
 		})
 		if err != nil {
 			log.Printf("ERROR mining upload (%d lines): %v", len(batch), err)
+			s.reportCollectionError("mining", "mining_upload_failed", err.Error(), map[string]any{"lines": len(batch)})
 			return inserted, "Mining upload error: " + err.Error()
 		}
 		inserted += receipt.Inserted
@@ -1149,6 +1175,18 @@ func (s *Syncer) emit(st Status) {
 	if s.onStatus != nil {
 		s.onStatus(st)
 	}
+}
+
+func (s *Syncer) reportCollectionError(category, errorCode, summary string, detail map[string]any) {
+	if s.onError != nil {
+		s.onError(category, errorCode, summary, detail)
+	}
+}
+
+func sameNormalizedPath(a, b string) bool {
+	na := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(a), `\`, "/"))
+	nb := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(b), `\`, "/"))
+	return na != "" && na == nb
 }
 
 func extractGatePairs(known *ghost.KnownSystemsResult) [][2]string {

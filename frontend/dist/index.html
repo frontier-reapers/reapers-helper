@@ -28,27 +28,24 @@
     </div>
   </header>
 
-  <div id="update-banner" class="alert update-banner" role="status" aria-live="polite" hidden></div>
-  <div id="circuit-banner" class="alert alert-error circuit-banner" role="alert" hidden>
-    <div class="circuit-banner-body">
-      <strong id="circuit-banner-title">GhostProtocol / Sync Paused (Circuit Breaker Open)</strong>
-      <span id="circuit-banner-detail" class="circuit-banner-detail mono"></span>
+  <section id="notice-stack" class="notice-stack" aria-live="polite" hidden>
+    <div id="notice-banner" class="alert notice-banner" role="status">
+      <div id="notice-nav" class="notice-nav" hidden>
+        <button id="btn-notice-prev" class="btn btn-secondary btn-sm notice-nav-btn" type="button" aria-label="Previous notice">&lt;</button>
+        <span id="notice-counter" class="mono small notice-counter">1/1</span>
+        <button id="btn-notice-next" class="btn btn-secondary btn-sm notice-nav-btn" type="button" aria-label="Next notice">&gt;</button>
+      </div>
+      <div class="notice-body">
+        <strong id="notice-title"></strong>
+        <span id="notice-detail" class="notice-detail mono" hidden></span>
+        <details id="notice-expand" class="notice-expand" hidden>
+          <summary id="notice-expand-summary">What will be sent</summary>
+          <pre id="notice-expand-pre" class="mono notice-expand-pre"></pre>
+        </details>
+      </div>
+      <div id="notice-actions" class="btn-group notice-actions" hidden></div>
     </div>
-    <button id="btn-rearm-banner" class="btn btn-primary btn-sm" type="button">Re-arm</button>
-  </div>
-
-  <div id="fit-prompt-banner" class="alert alert-info circuit-banner" role="status" aria-live="polite" hidden>
-    <div class="circuit-banner-body">
-      <strong id="fit-prompt-title"></strong>
-      <span id="fit-prompt-detail" class="circuit-banner-detail mono"></span>
-    </div>
-    <div class="btn-group">
-      <button id="btn-fit-prompt-submit" class="btn btn-primary btn-sm" type="button">Submit now</button>
-      <button id="btn-fit-prompt-report" class="btn btn-primary btn-sm" type="button" hidden>Report on GitHub</button>
-      <button id="btn-fit-prompt-later" class="btn btn-secondary btn-sm" type="button">Not now</button>
-      <button id="btn-fit-prompt-never" class="btn btn-secondary btn-sm" type="button">Don't ask again for this fit</button>
-    </div>
-  </div>
+  </section>
 
   <main class="grid">
     <section class="card" data-panel="status" aria-labelledby="heading-status">
@@ -59,18 +56,13 @@
             <span>Connection &amp; Identity</span>
           </button>
         </h2>
-        <span id="api-badge" class="badge badge-off" role="status" aria-live="polite">Disconnected</span>
+        <div class="card-head-badges">
+          <span id="header-telemetry-badge" class="badge badge-off" role="status" aria-live="polite">Offline</span>
+          <span id="api-badge" class="badge badge-off" role="status" aria-live="polite">Disconnected</span>
+        </div>
       </div>
 
       <div id="panel-body-status" class="card-body">
-        <div id="auth-error" class="alert alert-error" role="alert" hidden></div>
-        <div id="mismatch-warning" class="alert alert-warn" role="status" aria-live="polite" hidden>
-          Local EVE Frontier character differs from your Reapers Arsenal submission character. Submissions will be attributed to your connected Reapers Arsenal character.
-        </div>
-        <div id="ghost-enable-help" class="alert alert-info" role="status" aria-live="polite" hidden>
-          No characters were available via Ghost Protocol. To fix this, in-game go to <strong>Settings → Ghost Protocol</strong> and check <strong>'Allow external programs'</strong>.
-        </div>
-
         <dl class="kv">
           <dt>Connected Wallet</dt>
           <dd id="wallet-value" class="mono muted">Not signed in</dd>
@@ -89,11 +81,41 @@
           </dd>
 
           <dt>GhostProtocol (observe)</dt>
-          <dd class="inline-row">
-            <select id="game-char-select" aria-label="Local EVE Frontier Character" disabled></select>
+          <dd class="inline-row control-row">
+            <select id="game-char-select" class="select-compact" aria-label="Local EVE Frontier Character" disabled></select>
             <button id="btn-pair" class="btn btn-secondary btn-sm" type="button" hidden>Pair (observe)</button>
           </dd>
+
+          <dt>Telemetry Status</dt>
+          <dd class="inline-row control-row">
+            <select id="telemetry-pause-duration" class="select-compact" aria-label="Pause Status duration">
+              <option value="1h">1 hour</option>
+              <option value="1d">1 day</option>
+              <option value="1w">1 week</option>
+              <option value="indefinite">Indefinitely</option>
+            </select>
+            <button id="btn-pause-status" class="btn btn-secondary btn-sm" type="button">Pause Status</button>
+            <button id="btn-enable-telemetry" class="btn btn-primary btn-sm" type="button" hidden>Enable Telemetry</button>
+            <button id="btn-rearm-telemetry" class="btn btn-primary btn-sm" type="button" hidden>Re-arm Telemetry</button>
+            <span id="telemetry-status-badge" class="badge badge-off">Offline</span>
+          </dd>
         </dl>
+      </div>
+    </section>
+
+    <section class="card" data-panel="proximity" aria-labelledby="heading-proximity">
+      <div class="card-head">
+        <h2 id="heading-proximity">
+          <button class="card-toggle" type="button" aria-expanded="true" aria-controls="panel-body-proximity">
+            <span class="card-chevron" aria-hidden="true">▾</span>
+            <span id="proximity-heading-text">Proximity</span>
+          </button>
+        </h2>
+        <span id="proximity-count-pill" class="mono muted small">0 nearby</span>
+      </div>
+      <div id="panel-body-proximity" class="card-body">
+        <p id="proximity-empty" class="muted small">No opted-in tribe members detected in your current system.</p>
+        <ul id="proximity-list" class="proximity-list" hidden></ul>
       </div>
     </section>
 
@@ -107,22 +129,19 @@
         </h2>
         <div class="btn-group">
           <button id="btn-rearm" class="btn btn-primary btn-sm" type="button" hidden>Re-arm</button>
-          <button id="btn-pause" class="btn btn-secondary btn-sm" type="button">Pause</button>
+          <button id="btn-pause" class="btn btn-secondary btn-sm" type="button">Pause Sync</button>
           <button id="btn-sync-now" class="btn btn-secondary btn-sm" type="button">Sync Now</button>
         </div>
       </div>
 
       <div id="panel-body-sync" class="card-body">
         <p id="sync-message" class="status-line" role="status" aria-live="polite">Idle</p>
-        <div id="sync-error" class="alert alert-error" role="alert" hidden></div>
-        <div id="killmail-note" class="alert alert-info" role="status" aria-live="polite" hidden></div>
         <details id="unmapped-kills" class="diag" hidden>
           <summary id="unmapped-kills-summary">Unmapped kill reports</summary>
           <p class="muted small">These reports from GhostProtocol could not be converted to a killmail. Copy the details to help map the schema.</p>
           <div class="btn-group"><button id="btn-copy-unmapped" class="btn btn-secondary btn-sm" type="button">Copy details</button></div>
           <div id="unmapped-kills-list"></div>
         </details>
-        <div id="mining-note" class="alert alert-warn" role="status" aria-live="polite" hidden></div>
 
         <dl class="kv kv-compact">
           <dt>Active World</dt>
@@ -221,6 +240,27 @@
     </section>
   </main>
 
+  <div id="telemetry-upgrade-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="telemetry-upgrade-title">
+    <div class="modal-card modal-card-settings">
+      <div class="modal-head">
+        <h3 id="telemetry-upgrade-title">Enable Proximity &amp; Telemetry</h3>
+      </div>
+      <div class="settings-form">
+        <p>Reapers Helper now supports <strong>opt-in</strong> presence, same-system friendly-fire proximity warnings, and redacted error diagnostics:</p>
+        <ul class="small">
+          <li>Shares your <strong>Online / Offline / Paused</strong> status and current solar system (no location history). Automatically goes Offline after 12 minutes without a heartbeat.</li>
+          <li>Shows other opted-in tribe members in the <strong>same system (0 ly)</strong> and highlights ships visible on grid via read-only <code>observe</code>.</li>
+          <li>Offers to send deduplicated, redacted failure reports (up to 24/hour; names, paths, emails, wallets, tokens, and IPs replaced with <code>## REDACTED ##</code>) visible only to the Super-Admin.</li>
+          <li>You can pause status sharing for 1 hour, 1 day, 1 week, or indefinitely at any time with <strong>Pause Status</strong>.</li>
+        </ul>
+        <div class="btn-group">
+          <button id="btn-telemetry-upgrade-accept" class="btn btn-primary" type="button">Enable &amp; Upgrade Permissions</button>
+          <button id="btn-telemetry-upgrade-later" class="btn btn-secondary" type="button">Not Now</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="fit-preview-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="fit-preview-title">
     <div class="modal-card">
       <div class="modal-head">
@@ -249,14 +289,6 @@
         <button id="btn-settings-close" class="btn btn-secondary btn-sm" type="button">Close</button>
       </div>
       <form id="settings-form" class="form settings-form">
-        <label class="check-row">
-          <input id="set-fit-enabled" type="checkbox">
-          <span>Prompt me to submit my current fit when it is not on Reapers Arsenal</span>
-        </label>
-        <label>
-          <span>Fit check interval (minutes, 1–240)</span>
-          <input id="set-fit-minutes" type="number" min="1" max="240" step="1" required>
-        </label>
         <label>
           <span>SITREP pre-fill refresh (seconds, 60–3600)</span>
           <input id="set-sitrep-seconds" type="number" min="60" max="3600" step="1" required>

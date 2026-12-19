@@ -22,12 +22,12 @@ import (
 	"github.com/frontier-reapers/reapers-helper/internal/arsenal"
 	"github.com/frontier-reapers/reapers-helper/internal/config"
 	"github.com/frontier-reapers/reapers-helper/internal/fitting"
-	"github.com/frontier-reapers/reapers-helper/internal/fitwatch"
 	"github.com/frontier-reapers/reapers-helper/internal/ghost"
 	"github.com/frontier-reapers/reapers-helper/internal/intel"
 	"github.com/frontier-reapers/reapers-helper/internal/keychain"
 	"github.com/frontier-reapers/reapers-helper/internal/oauth"
 	"github.com/frontier-reapers/reapers-helper/internal/syncer"
+	"github.com/frontier-reapers/reapers-helper/internal/telemetry"
 	"github.com/frontier-reapers/reapers-helper/internal/tray"
 	"github.com/frontier-reapers/reapers-helper/internal/updater"
 	"github.com/frontier-reapers/reapers-helper/internal/version"
@@ -45,9 +45,9 @@ type AppState struct {
 	CharacterMismatch bool                      `json:"characterMismatch"`
 	MinimizeToTray    bool                      `json:"minimizeToTray"`
 	Settings          config.Settings           `json:"settings"`
-	FitPrompt         *fitwatch.Prompt          `json:"fitPrompt,omitempty"`
 	CLIEnvOverride    bool                      `json:"cliEnvOverride"`
 	Sync              syncer.Status             `json:"sync"`
+	Telemetry         telemetry.Status          `json:"telemetry"`
 	Update            updater.Status            `json:"update"`
 }
 
@@ -69,17 +69,16 @@ type FitSubmitInput struct {
 
 // App is bound to the Wails v2 frontend.
 type App struct {
-	cfg      config.Config
-	oauthMgr *oauth.Manager
-	api      *arsenal.Client
-	ghost    *ghost.Client
-	sync     *syncer.Syncer
-	updater  *updater.Updater
-	prefill  *intel.Prefill
-	fitwatch *fitwatch.Watcher
+	cfg           config.Config
+	oauthMgr      *oauth.Manager
+	api           *arsenal.Client
+	ghost         *ghost.Client
+	sync          *syncer.Syncer
+	telemetry     *telemetry.PresenceReporter
+	errorReporter *telemetry.ErrorReporter
+	updater       *updater.Updater
+	prefill       *intel.Prefill
 
-	fitPrompt     *fitwatch.Prompt
-	lastFitCheck  time.Time
 	openURLFn     func(string) error
 	readWindowFn  func() (windowReading, bool)
 	setPositionFn func(x, y int)
@@ -133,7 +132,26 @@ func NewApp(cfg config.Config) *App {
 	a := newAppWithDeps(cfg, oauthMgr, apiClient, ghostClient, proc, upd)
 	a.prefsPath = prefsPath
 	a.prefs = prefs
+	a.initTelemetry(prefs)
 	return a
+}
+
+func (a *App) initTelemetry(prefs config.Preferences) {
+	a.telemetry = telemetry.NewPresenceReporter(telemetry.PresenceOptions{
+		Target:             a.api,
+		Scopes:             a.oauthMgr,
+		Ships:              ghostShipsAdapter{client: a.ghost},
+		Errors:             a.errorReporter,
+		Snapshot:           a.telemetrySnapshot,
+		HelperVersion:      version.Version,
+		Paused:             prefs.TelemetryPaused,
+		PausedUntil:        prefs.TelemetryPausedUntil,
+		WarningDismissedAt: prefs.TelemetryWarningDismissedAt,
+		UpgradeDismissed:   prefs.TelemetryUpgradeDismissed,
+		OnStatus: func(_ telemetry.Status) {
+			a.emitState()
+		},
+	})
 }
 
 func newAppWithDeps(
@@ -155,15 +173,20 @@ func newAppWithDeps(
 	}
 	if ghostClient != nil {
 		a.prefill = intel.NewPrefill(ghostClient, nil)
-		if apiClient != nil {
-			a.fitwatch = fitwatch.New(ghostClient, apiClient)
-		}
 	}
 	if upd != nil {
 		upd.SetOnStatus(func(_ updater.Status) {
 			a.emitState()
 		})
 	}
+	a.errorReporter = telemetry.NewErrorReporter(telemetry.ErrorReporterOptions{
+		Sink:          apiClient,
+		Scopes:        oauthMgr,
+		HelperVersion: version.Version,
+		OnChange: func() {
+			a.emitState()
+		},
+	})
 	a.sync = syncer.New(syncer.Options{
 		ProcChecker:         proc,
 		Ghost:               ghostClient,
@@ -173,9 +196,22 @@ func newAppWithDeps(
 		PollInterval:        cfg.PollInterval,
 		ClientCheckInterval: cfg.ClientCheckInterval,
 		OnStatus: func(_ syncer.Status) {
+			a.refreshRedactorNames()
+			if a.telemetry != nil {
+				a.telemetry.Trigger()
+			}
 			a.emitState()
 		},
+		OnCollectionError: func(category, errorCode, summary string, detail map[string]any) {
+			a.errorReporter.Report(telemetry.ErrorReport{
+				Category:  category,
+				ErrorCode: errorCode,
+				Summary:   summary,
+				Detail:    detail,
+			})
+		},
 	})
+	a.initTelemetry(config.Preferences{})
 	return a
 }
 
@@ -315,9 +351,11 @@ func (a *App) startup(ctx context.Context) {
 
 	go a.restoreSession(loopCtx)
 	go a.sync.Run(loopCtx)
+	if a.telemetry != nil {
+		go a.telemetry.Run(loopCtx)
+	}
 	a.applySettings(a.settings())
 	a.restoreWindowPosition()
-	go a.runFitWatch(loopCtx)
 	if a.updater != nil {
 		a.updater.SetOnRestart(func() {
 			a.Quit()
@@ -423,6 +461,11 @@ func (a *App) shutdown(_ context.Context) {
 	if sigStop != nil {
 		sigStop()
 	}
+	if a.telemetry != nil {
+		offCtx, offCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		a.telemetry.ReportOffline(offCtx)
+		offCancel()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -454,6 +497,7 @@ func (a *App) restoreSession(ctx context.Context) {
 		}
 		a.mu.Unlock()
 		a.sync.SetAuthenticated(false, "")
+		a.syncTelemetryAccount()
 		a.emitState()
 		return
 	}
@@ -463,6 +507,7 @@ func (a *App) restoreSession(ctx context.Context) {
 	a.authError = ""
 	a.mu.Unlock()
 	a.sync.SetAuthenticated(true, acct.Name)
+	a.syncTelemetryAccount()
 	a.emitState()
 }
 
@@ -489,6 +534,10 @@ func (a *App) GetState() AppState {
 	mismatch := acctCopy != nil && syncSt.SelectedCharacter != "" &&
 		!strings.EqualFold(acctCopy.Name, syncSt.SelectedCharacter)
 
+	var telSt telemetry.Status
+	if a.telemetry != nil {
+		telSt = a.telemetry.Status()
+	}
 	return AppState{
 		Version:           version.Version,
 		Origin:            a.cfg.Origin,
@@ -500,9 +549,9 @@ func (a *App) GetState() AppState {
 		CharacterMismatch: mismatch,
 		MinimizeToTray:    settings.MinimizeToTray && a.trayActive,
 		Settings:          settings,
-		FitPrompt:         a.fitPromptCopyLocked(),
 		CLIEnvOverride:    strings.TrimSpace(a.cfg.GhostCLI) != "",
 		Sync:              syncSt,
+		Telemetry:         telSt,
 		Update:            updSt,
 	}
 }
@@ -567,6 +616,7 @@ func (a *App) Login() (AppState, error) {
 	a.mu.Unlock()
 
 	a.sync.SetAuthenticated(true, acct.Name)
+	a.syncTelemetryAccount()
 	a.emitState()
 	return a.GetState(), nil
 }
@@ -591,6 +641,7 @@ func (a *App) Logout() (AppState, error) {
 	a.mu.Unlock()
 
 	a.sync.SetAuthenticated(false, "")
+	a.syncTelemetryAccount()
 	a.emitState()
 	return a.GetState(), err
 }
@@ -812,7 +863,6 @@ func (a *App) SubmitCurrentFit(input FitSubmitInput) (*arsenal.SavedFittingSumma
 		log.Printf("ERROR submit fit: %v", err)
 		return nil, err
 	}
-	a.markFitSubmitted(insp)
 	return saved, nil
 }
 

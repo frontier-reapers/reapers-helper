@@ -2,6 +2,7 @@ package ghost
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -79,3 +80,61 @@ func TestResolveWrappersDelegateToGoGhostProtocol(t *testing.T) {
 		t.Fatalf("unexpected ResolveCLIFromClientExeWith result: ok=%v cli=%+v", ok, sibling)
 	}
 }
+
+type stubCaller struct {
+	resp map[string]any
+	err  error
+}
+
+func (s stubCaller) Call(context.Context, string, string, map[string]any) (map[string]any, error) {
+	return s.resp, s.err
+}
+
+func TestParseAndListVisibleShips(t *testing.T) {
+	ships := ParseVisibleShips(map[string]any{
+		"ships": []any{
+			map[string]any{"pilot_id": "101", "pilot_name": "Alpha", "distance": float64(4200), "npc": false, "iff": "friendly"},
+			map[string]any{"pilot_id": "999", "pilot_name": "Rogue Drone", "npc": true},
+			map[string]any{"name": "Unpiloted Wreck", "npc": false},
+		},
+	})
+	if len(ships) != 1 || ships[0].PilotID != "101" || ships[0].PilotName != "Alpha" || ships[0].DistanceM != 4200 {
+		t.Fatalf("unexpected parsed ships: %+v", ships)
+	}
+
+	empty, err := ListVisibleShips(context.Background(), stubCaller{err: context.DeadlineExceeded}, "Scetrov")
+	if err == nil || len(empty) != 0 {
+		t.Fatalf("expected deadline error propagated, got ships=%+v err=%v", empty, err)
+	}
+
+	transient, err := ListVisibleShips(context.Background(), stubCaller{err: errString("game_error: not_in_space")}, "Scetrov")
+	if err != nil || len(transient) != 0 {
+		t.Fatalf("expected not_in_space suppressed, got ships=%+v err=%v", transient, err)
+	}
+
+	// L4: Safe float64 vs json.Number ID parsing without 53-bit truncation.
+	idShips := ParseVisibleShips(map[string]any{
+		"ships": []any{
+			map[string]any{"pilot_id": float64(9007199254740991), "pilot_name": "MaxSafe"},
+			map[string]any{"pilot_id": float64(1 << 53), "pilot_name": "UnsafeFloatFallbackToName"},
+			map[string]any{"pilot_id": float64(42.5), "pilot_name": "FractionalFallbackToName"},
+			map[string]any{"pilot_id": json.Number("9007199254740999"), "pilot_name": "ExactJSONNumber"},
+		},
+	})
+	if len(idShips) != 4 {
+		t.Fatalf("expected 4 ships, got %d", len(idShips))
+	}
+	if idShips[0].PilotID != "9007199254740991" {
+		t.Fatalf("expected exact 2^53-1 float64 ID, got %q", idShips[0].PilotID)
+	}
+	if idShips[1].PilotID != "" || idShips[2].PilotID != "" {
+		t.Fatalf("expected unsafe/fractional float64 IDs dropped to empty string, got %q and %q", idShips[1].PilotID, idShips[2].PilotID)
+	}
+	if idShips[3].PilotID != "9007199254740999" {
+		t.Fatalf("expected json.Number preserved verbatim, got %q", idShips[3].PilotID)
+	}
+}
+
+type errString string
+
+func (e errString) Error() string { return string(e) }

@@ -7,9 +7,6 @@ import (
 
 // Limits for user-configurable settings.
 const (
-	DefaultFitCheckMinutes      = 10
-	MinFitCheckMinutes          = 1
-	MaxFitCheckMinutes          = 240
 	DefaultSitrepRefreshSeconds = 60
 	MinSitrepRefreshSeconds     = 60
 	MaxSitrepRefreshSeconds     = 3600
@@ -18,10 +15,6 @@ const (
 
 // Settings are the user-editable options persisted in preferences.json.
 type Settings struct {
-	// FitPromptEnabled shows a banner when the current ship fit is not on Reapers Arsenal.
-	FitPromptEnabled bool `json:"fitPromptEnabled"`
-	// FitCheckMinutes is how often the current fit is compared with Reapers Arsenal.
-	FitCheckMinutes int `json:"fitCheckMinutes"`
 	// SitrepRefreshSeconds is the minimum time between SITREP pre-fill GhostProtocol reads.
 	SitrepRefreshSeconds int `json:"sitrepRefreshSeconds"`
 	// SyncIntervalSeconds is the background sync cadence while the game client is running.
@@ -37,8 +30,6 @@ func DefaultSettings(cfg Config) Settings {
 		sync = int(DefaultPollInterval / time.Second)
 	}
 	return Settings{
-		FitPromptEnabled:     true,
-		FitCheckMinutes:      DefaultFitCheckMinutes,
 		SitrepRefreshSeconds: DefaultSitrepRefreshSeconds,
 		SyncIntervalSeconds:  sync,
 		MinimizeToTray:       cfg.MinimizeToTray,
@@ -48,19 +39,12 @@ func DefaultSettings(cfg Config) Settings {
 // Validate reports the first out-of-range value.
 func (s Settings) Validate() error {
 	switch {
-	case s.FitCheckMinutes < MinFitCheckMinutes || s.FitCheckMinutes > MaxFitCheckMinutes:
-		return fmt.Errorf("fit check interval must be between %d and %d minutes", MinFitCheckMinutes, MaxFitCheckMinutes)
 	case s.SitrepRefreshSeconds < MinSitrepRefreshSeconds || s.SitrepRefreshSeconds > MaxSitrepRefreshSeconds:
 		return fmt.Errorf("SITREP refresh must be between %d and %d seconds", MinSitrepRefreshSeconds, MaxSitrepRefreshSeconds)
 	case s.SyncIntervalSeconds < int(MinPollInterval/time.Second) || s.SyncIntervalSeconds > MaxSyncIntervalSeconds:
 		return fmt.Errorf("sync interval must be between %d and %d seconds", int(MinPollInterval/time.Second), MaxSyncIntervalSeconds)
 	}
 	return nil
-}
-
-// FitCheckInterval returns the fit comparison cadence.
-func (s Settings) FitCheckInterval() time.Duration {
-	return time.Duration(s.FitCheckMinutes) * time.Minute
 }
 
 // SitrepRefreshInterval returns the SITREP pre-fill read cadence.
@@ -101,28 +85,4 @@ const (
 func (w WindowState) Usable() bool {
 	return w.Width >= MinWindowWidth && w.Height >= MinWindowHeight &&
 		w.Width <= MaxWindowSize && w.Height <= MaxWindowSize
-}
-
-// MaxDismissedFits bounds the remembered "don't ask again" fit fingerprints.
-const MaxDismissedFits = 200
-
-// DismissFit remembers a fit fingerprint, evicting the oldest beyond MaxDismissedFits.
-func (p *Preferences) DismissFit(fingerprint string) {
-	if fingerprint == "" || p.IsFitDismissed(fingerprint) {
-		return
-	}
-	p.DismissedFits = append(p.DismissedFits, fingerprint)
-	if over := len(p.DismissedFits) - MaxDismissedFits; over > 0 {
-		p.DismissedFits = append([]string(nil), p.DismissedFits[over:]...)
-	}
-}
-
-// IsFitDismissed reports whether the user chose not to be asked about this fit again.
-func (p Preferences) IsFitDismissed(fingerprint string) bool {
-	for _, f := range p.DismissedFits {
-		if f == fingerprint {
-			return true
-		}
-	}
-	return false
 }

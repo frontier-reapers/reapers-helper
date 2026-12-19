@@ -304,3 +304,74 @@ func TestAPIErrorIncludesRequestPayloadAndEndpoint(t *testing.T) {
 		}
 	})
 }
+
+func TestTelemetryClientEndpoints(t *testing.T) {
+	var gotPresence PresenceReportRequest
+	var gotConsent map[string]string
+	var gotError CollectionErrorRequest
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok-tel" {
+			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/api/telemetry/presence":
+			if err := json.NewDecoder(r.Body).Decode(&gotPresence); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(PresenceReportResponse{
+				OK:         true,
+				Status:     gotPresence.Status,
+				ServerTime: 1700000000000,
+				Proximity:  []ProximityPilot{{CharacterID: "c2", CharacterName: "Wingman", SolarSystemID: "3001"}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/telemetry/consent":
+			if err := json.NewDecoder(r.Body).Decode(&gotConsent); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/telemetry/errors":
+			if err := json.NewDecoder(r.Body).Decode(&gotError); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, staticToken("tok-tel"), srv.Client())
+	ctx := context.Background()
+
+	resp, err := c.ReportPresence(ctx, PresenceReportRequest{
+		Status:          "online",
+		SolarSystemID:   "3001",
+		SolarSystemName: "SYS-A",
+		HelperVersion:   "1.2.3",
+	})
+	if err != nil || !resp.OK || len(resp.Proximity) != 1 || gotPresence.HelperVersion != "1.2.3" {
+		t.Fatalf("ReportPresence = (%+v, %v), gotReq=%+v", resp, err, gotPresence)
+	}
+
+	if err := c.RecordTelemetryConsent(ctx, "telemetry-v1"); err != nil || gotConsent["version"] != "telemetry-v1" {
+		t.Fatalf("RecordTelemetryConsent err=%v body=%+v", err, gotConsent)
+	}
+
+	err = c.ReportCollectionError(ctx, CollectionErrorRequest{
+		Category:      "killmail",
+		ErrorCode:     "parse_failed",
+		Summary:       "bad row",
+		Detail:        map[string]any{"kind": "victim"},
+		HelperVersion: "1.2.3",
+		Platform:      "windows",
+	})
+	if err != nil || gotError.Category != "killmail" || gotError.ErrorCode != "parse_failed" {
+		t.Fatalf("ReportCollectionError err=%v body=%+v", err, gotError)
+	}
+}

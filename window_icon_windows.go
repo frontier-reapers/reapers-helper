@@ -15,18 +15,18 @@ import (
 var windowsAppIconICO []byte
 
 var (
-	modUser32                  = windows.NewLazySystemDLL("user32.dll")
-	procGetSystemMetrics       = modUser32.NewProc("GetSystemMetrics")
-	procCreateIconFromResEx    = modUser32.NewProc("CreateIconFromResourceEx")
-	procEnumWindows            = modUser32.NewProc("EnumWindows")
-	procGetWindowThreadProcID  = modUser32.NewProc("GetWindowThreadProcessId")
-	procGetClassNameW          = modUser32.NewProc("GetClassNameW")
-	procSendMessageW           = modUser32.NewProc("SendMessageW")
-	procDestroyIcon            = modUser32.NewProc("DestroyIcon")
-	procShowWindow             = modUser32.NewProc("ShowWindow")
-	procIsIconic               = modUser32.NewProc("IsIconic")
-	procBringWindowToTop       = modUser32.NewProc("BringWindowToTop")
-	procSetForegroundWindow    = modUser32.NewProc("SetForegroundWindow")
+	modUser32                 = windows.NewLazySystemDLL("user32.dll")
+	procGetSystemMetrics      = modUser32.NewProc("GetSystemMetrics")
+	procCreateIconFromResEx   = modUser32.NewProc("CreateIconFromResourceEx")
+	procEnumWindows           = modUser32.NewProc("EnumWindows")
+	procGetWindowThreadProcID = modUser32.NewProc("GetWindowThreadProcessId")
+	procGetClassNameW         = modUser32.NewProc("GetClassNameW")
+	procSendMessageW          = modUser32.NewProc("SendMessageW")
+	procDestroyIcon           = modUser32.NewProc("DestroyIcon")
+	procShowWindow            = modUser32.NewProc("ShowWindow")
+	procIsIconic              = modUser32.NewProc("IsIconic")
+	procBringWindowToTop      = modUser32.NewProc("BringWindowToTop")
+	procSetForegroundWindow   = modUser32.NewProc("SetForegroundWindow")
 )
 
 const (

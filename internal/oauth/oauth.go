@@ -27,7 +27,10 @@ import (
 )
 
 // DefaultScopes are the delegated Member API scopes requested by Reapers Helper.
-const DefaultScopes = "account:read map:read map:write killboard:read killboard:write fittings:read fittings:write intel:read intel:write industry:write"
+const DefaultScopes = "account:read map:read map:write killboard:read killboard:write fittings:read fittings:write intel:read intel:write industry:write telemetry:write proximity:read"
+
+// TelemetryScopes are the opt-in scopes required for presence/proximity and redacted error telemetry.
+var TelemetryScopes = []string{"telemetry:write", "proximity:read"}
 
 const (
 	registeredLoopbackURI = "http://127.0.0.1/callback"
@@ -156,6 +159,16 @@ func (m *Manager) HasScope(scope string) bool {
 		}
 	}
 	return false
+}
+
+// HasAllScopes reports whether the active session holds every requested scope.
+func (m *Manager) HasAllScopes(scopes ...string) bool {
+	for _, s := range scopes {
+		if !m.HasScope(s) {
+			return false
+		}
+	}
+	return true
 }
 
 // GrantedScopes returns the space-split scopes currently held by the session.

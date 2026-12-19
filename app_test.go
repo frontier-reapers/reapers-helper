@@ -442,3 +442,22 @@ func TestAppCircuitBreakerBlocksGhostCallsAndRearmRecovers(t *testing.T) {
 		t.Fatalf("expected InspectCurrentFit to succeed after RearmSync, got %v", err)
 	}
 }
+
+func TestTelemetryConsentRequiresMatchingConsentVersion(t *testing.T) {
+	ts := int64(1700000000000)
+	if hasCurrentTelemetryConsent(nil) {
+		t.Fatal("nil account should not have consent")
+	}
+	if hasCurrentTelemetryConsent(&arsenal.AccountCharacter{TelemetryConsentVersion: "telemetry-v1"}) {
+		t.Fatal("nil timestamp should not have consent")
+	}
+	if hasCurrentTelemetryConsent(&arsenal.AccountCharacter{TelemetryConsentAt: &ts, TelemetryConsentVersion: "telemetry-v0"}) {
+		t.Fatal("outdated consent version should not satisfy current consent")
+	}
+	if hasCurrentTelemetryConsent(&arsenal.AccountCharacter{TelemetryConsentAt: &ts, TelemetryConsentVersion: ""}) {
+		t.Fatal("empty consent version should not satisfy current consent")
+	}
+	if !hasCurrentTelemetryConsent(&arsenal.AccountCharacter{TelemetryConsentAt: &ts, TelemetryConsentVersion: "telemetry-v1"}) {
+		t.Fatal("matching telemetry-v1 consent version with timestamp should satisfy consent")
+	}
+}

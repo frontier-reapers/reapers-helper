@@ -16,7 +16,7 @@ import (
 const asfwAny = ^uintptr(0) // ASFW_ANY (0xFFFFFFFF)
 
 var (
-	modUser32                   = windows.NewLazySystemDLL("user32.dll")
+	modUser32                    = windows.NewLazySystemDLL("user32.dll")
 	procAllowSetForegroundWindow = modUser32.NewProc("AllowSetForegroundWindow")
 )
 

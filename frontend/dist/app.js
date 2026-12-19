@@ -6,6 +6,45 @@
   const panelManualState = new Map();
   let layoutRafId = 0;
 
+  const UI_SCALE_KEY = "reapers-helper.uiScale";
+  const UI_SCALE_MIN = 0.6;
+  const UI_SCALE_MAX = 2.0;
+  const UI_SCALE_STEP = 0.1;
+  let currentUIScale = 1.0;
+
+  function loadSavedUIScale() {
+    try {
+      const parsed = parseFloat(window.localStorage.getItem(UI_SCALE_KEY) || "1");
+      if (Number.isFinite(parsed)) return parsed;
+    } catch {}
+    return 1.0;
+  }
+
+  function applyUIScale(next) {
+    const clamped = Math.min(UI_SCALE_MAX, Math.max(UI_SCALE_MIN, Math.round(next * 10) / 10));
+    currentUIScale = clamped;
+    document.documentElement.style.zoom = clamped === 1 ? "" : String(clamped);
+    try {
+      if (clamped === 1) {
+        window.localStorage.removeItem(UI_SCALE_KEY);
+      } else {
+        window.localStorage.setItem(UI_SCALE_KEY, String(clamped));
+      }
+    } catch {}
+    schedulePanelLayout();
+  }
+
+  let transientAuthError = "";
+  let transientSyncError = "";
+  let transientTelemetryError = "";
+  let currentNotices = [];
+  let activeNoticeKey = "";
+  let knownNoticeKeys = new Set();
+  let loggedErrorNoticeKeys = new Set();
+  const busyNoticeActions = new Set();
+  let lastRenderedNoticeSig = "";
+  let lastRenderedNoticeKey = "";
+
   function api() {
     return window.go && window.go.main && window.go.main.App;
   }
@@ -146,27 +185,6 @@
     el("origin-label").textContent = state.origin || "";
 
     const upd = state.update || {};
-    const updBanner = el("update-banner");
-    if (updBanner) {
-      if (upd.state === "downloading" || upd.state === "applying" || upd.state === "restarting") {
-        setAlert(updBanner, upd.message || "Updating Reapers Helper…", "info");
-        updBanner.classList.add("update-banner");
-      } else if (upd.state === "updated") {
-        setAlert(updBanner, upd.message || "Update installed — please restart Reapers Helper.", "ok");
-        updBanner.classList.add("update-banner");
-      } else if (upd.state === "error") {
-        setAlert(
-          updBanner,
-          upd.error ? `Auto-update error: ${upd.error}` : (upd.message || "Auto-update failed."),
-          "warn"
-        );
-        updBanner.classList.add("update-banner");
-      } else {
-        setAlert(updBanner, "", "info");
-        updBanner.classList.add("update-banner");
-      }
-    }
-
     const badge = el("api-badge");
     if (state.connected) {
       badge.textContent = "Connected";
@@ -183,8 +201,7 @@
     el("btn-login").disabled = state.authBusy;
     el("btn-logout").hidden = !state.connected;
 
-    setAlert(el("auth-error"), state.authError || "", "error");
-    el("mismatch-warning").hidden = !state.characterMismatch;
+    if (state.connected) transientAuthError = "";
 
     const walletEl = el("wallet-value");
     const subCharEl = el("submission-char-value");
@@ -204,20 +221,7 @@
 
     const sync = state.sync || {};
     const circuitOpen = !!sync.circuitOpen;
-    const circuitBanner = el("circuit-banner");
-    if (circuitBanner) {
-      circuitBanner.hidden = !circuitOpen;
-      const detailEl = el("circuit-banner-detail");
-      if (detailEl) {
-        if (circuitOpen) {
-          const countLabel = `${sync.consecutiveFailures || 0}/${sync.maxFailures || 5} consecutive failures`;
-          const errDetail = sync.circuitError || sync.lastError || "";
-          detailEl.textContent = errDetail ? `${countLabel}: ${errDetail}` : countLabel;
-        } else {
-          detailEl.textContent = "";
-        }
-      }
-    }
+    if (sync.lastError) transientSyncError = "";
     const clientEl = el("client-status-value");
     if (sync.clientRunning) {
       clientEl.textContent = sync.cliExists
@@ -259,19 +263,17 @@
     }
 
     const sel = el("game-char-select");
-    const ghostHelpEl = el("ghost-enable-help");
     const clients = sync.gameClients || [];
     sel.innerHTML = "";
     if (clients.length === 0) {
       const opt = document.createElement("option");
       opt.value = "";
-      opt.textContent = sync.clientRunning
-        ? "In-game go to Settings → Ghost Protocol and check 'Allow external programs'"
-        : "Client not open";
+      opt.textContent = sync.clientRunning ? "No paired clients" : "Client not open";
       sel.appendChild(opt);
-      sel.title = opt.textContent;
+      sel.title = sync.clientRunning
+        ? "In-game go to Settings → Ghost Protocol and check 'Allow external programs'"
+        : opt.textContent;
       sel.disabled = true;
-      if (ghostHelpEl) ghostHelpEl.hidden = !(sync.clientRunning && sync.cliExists);
     } else {
       clients.forEach((c) => {
         const opt = document.createElement("option");
@@ -282,7 +284,6 @@
       });
       sel.title = "";
       sel.disabled = false;
-      if (ghostHelpEl) ghostHelpEl.hidden = true;
     }
 
     const btnPair = el("btn-pair");
@@ -292,14 +293,11 @@
     el("sync-message").textContent = sync.syncing
       ? (sync.lastSyncMessage || "Syncing with Reapers Arsenal…")
       : (sync.lastSyncMessage || "Idle");
-    setAlert(el("sync-error"), sync.lastError || "", "error");
-    setAlert(el("killmail-note"), sync.killmailNote || "", "info");
     renderUnmappedKills(sync.unmappedKills || []);
-    setAlert(el("mining-note"), sync.miningNote || "", "warn");
 
     const btnRearm = el("btn-rearm");
     if (btnRearm) btnRearm.hidden = !circuitOpen;
-    el("btn-pause").textContent = sync.paused ? "Resume" : "Pause";
+    el("btn-pause").textContent = sync.paused ? "Resume Sync" : "Pause Sync";
     const btnSyncNow = el("btn-sync-now");
     btnSyncNow.disabled = !!(sync.syncing || circuitOpen);
     btnSyncNow.title = circuitOpen ? "Circuit breaker open — click Re-arm to retry" : "";
@@ -325,6 +323,13 @@
       ? `System: ${sync.currentSystemName}`
       : "System: none";
 
+    const proxHeading = el("proximity-heading-text");
+    if (proxHeading) {
+      proxHeading.textContent = sync.currentSystemName
+        ? `Proximity (${sync.currentSystemName})`
+        : "Proximity";
+    }
+
     const canSubmit = state.connected;
     const fitReady = sync.clientRunning && sync.selectedPaired && !circuitOpen;
     el("btn-submit-sitrep").disabled = !canSubmit;
@@ -332,32 +337,578 @@
     el("btn-inspect-fit").disabled = !fitReady;
     el("btn-preview-fit").disabled = !fitReady;
     maybeRefreshSitrepOnChange(sync);
-    renderFitPrompt(state.fitPrompt);
+    renderTelemetry(state.telemetry || null, state.connected);
+    renderNotices(state);
     armSitrepTimer((state.settings && state.settings.sitrepRefreshSeconds) || 60);
     schedulePanelLayout();
   }
 
-  function renderFitPrompt(prompt) {
-    const banner = el("fit-prompt-banner");
-    if (!banner) return;
-    if (!prompt) {
-      banner.hidden = true;
+  function formatRelativeAge(ms) {
+    if (!ms) return "";
+    const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (diffSec < 60) return `${diffSec}s ago`;
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m ago`;
+    return `${Math.floor(diffMin / 60)}h ago`;
+  }
+
+  function formatGridDistance(meters) {
+    if (!meters || meters <= 0) return "";
+    return meters >= 1000 ? `${(meters / 1000).toFixed(1)} km` : `${Math.round(meters)} m`;
+  }
+
+  function renderTelemetry(tel, connected) {
+    const upgradeModal = el("telemetry-upgrade-modal");
+    const badge = el("telemetry-status-badge");
+    const headerBadge = el("header-telemetry-badge");
+    const btnPause = el("btn-pause-status");
+    const durSel = el("telemetry-pause-duration");
+    const btnEnable = el("btn-enable-telemetry");
+    const btnRearm = el("btn-rearm-telemetry");
+    if (!tel) {
+      if (upgradeModal) upgradeModal.hidden = true;
+      if (headerBadge) {
+        headerBadge.textContent = "Offline";
+        headerBadge.className = "badge badge-off";
+        headerBadge.title = "";
+      }
       return;
     }
-    const unsupported = prompt.kind === "unsupported";
-    banner.className = "alert circuit-banner " + (unsupported ? "alert-warn" : "alert-info");
-    el("fit-prompt-title").textContent = unsupported
-      ? "This hull/assembly is not supported by Reapers Arsenal yet. Please submit it as a bug or feature request."
-      : "Your current fitting is not on Reapers Arsenal, do you want to submit it now?";
-    const bits = unsupported
-      ? [`Unsupported: ${(prompt.unsupported || []).join(", ")}`]
-      : [prompt.shipName, prompt.assemblyName, prompt.summary];
-    el("fit-prompt-detail").textContent = bits.filter(Boolean).join(" · ");
-    el("btn-fit-prompt-submit").hidden = unsupported;
-    el("btn-fit-prompt-never").hidden = unsupported;
-    el("btn-fit-prompt-report").hidden = !unsupported;
-    el("btn-fit-prompt-later").textContent = unsupported ? "Dismiss" : "Not now";
-    banner.hidden = false;
+
+    if (upgradeModal) upgradeModal.hidden = !(connected && tel.showUpgradeModal);
+
+    const labels = {
+      online: ["Online", "badge badge-ok"],
+      offline: ["Offline", "badge badge-off"],
+      paused: ["Paused", "badge badge-paused"],
+      ineligible: ["Not eligible", "badge badge-off"],
+      opt_in_required: ["Opt-in required", "badge badge-warn"],
+    };
+    const [label, cls] = labels[tel.state] || labels.offline;
+    const badgeText = tel.state === "paused" && tel.pausedUntil ? `Paused until ${tel.pausedUntil.slice(11, 16)}Z` : label;
+    const badgeTitle = tel.state === "paused" && tel.pausedUntil ? badgeText : "";
+    if (badge) {
+      badge.textContent = badgeText;
+      badge.className = cls;
+      badge.title = badgeTitle;
+    }
+    if (headerBadge) {
+      headerBadge.textContent = badgeText;
+      headerBadge.className = cls;
+      headerBadge.title = badgeTitle;
+    }
+    const optedIn = !!(connected && tel.eligible && tel.hasScopes && tel.consented);
+    if (btnPause) {
+      btnPause.hidden = !optedIn;
+      btnPause.textContent = tel.paused ? "Resume Status" : "Pause Status";
+    }
+    if (durSel) durSel.hidden = !optedIn || tel.paused;
+    if (btnEnable) btnEnable.hidden = !(connected && tel.eligible && (!tel.hasScopes || !tel.consented));
+    if (btnRearm) btnRearm.hidden = !tel.circuitOpen;
+
+    const listEl = el("proximity-list");
+    const emptyEl = el("proximity-empty");
+    const pillEl = el("proximity-count-pill");
+    const nearby = tel.proximity || [];
+    if (pillEl) pillEl.textContent = `${nearby.length} nearby`;
+    if (listEl && emptyEl) {
+      listEl.innerHTML = "";
+      if (!nearby.length) {
+        listEl.hidden = true;
+        emptyEl.hidden = false;
+        emptyEl.textContent = tel.paused
+          ? "Status reporting is paused — proximity is disabled."
+          : (tel.state === "online" ? "No other opted-in tribe members in this system." : "Go online with telemetry enabled to see same-system tribe members.");
+      } else {
+        emptyEl.hidden = true;
+        listEl.hidden = false;
+        nearby.forEach((pilot) => {
+          const li = document.createElement("li");
+          li.className = "proximity-item" + (pilot.visibleOnGrid ? " is-on-grid" : "");
+          const name = document.createElement("strong");
+          name.textContent = pilot.characterName;
+          li.appendChild(name);
+          if (pilot.visibleOnGrid) {
+            const tag = document.createElement("span");
+            tag.className = "badge badge-ok";
+            const dist = formatGridDistance(pilot.distanceM);
+            tag.textContent = dist ? `On grid · ${dist}` : "On grid";
+            li.appendChild(tag);
+          }
+          const meta = document.createElement("span");
+          meta.className = "mono muted small";
+          const age = formatRelativeAge(pilot.lastSeenAt);
+          meta.textContent = age ? `0 ly · ${age}` : "0 ly";
+          li.appendChild(meta);
+          listEl.appendChild(li);
+        });
+      }
+    }
+  }
+
+  async function handleRearmSync(btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const st = await api().RearmSync();
+      transientSyncError = "";
+      render(st);
+    } catch (err) {
+      transientSyncError = "Failed to re-arm sync: " + err;
+      renderNotices(latestState);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function handleRearmTelemetry(btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const st = await api().RearmTelemetry();
+      transientTelemetryError = "";
+      render(st);
+    } catch (err) {
+      transientTelemetryError = "Failed to re-arm telemetry: " + err;
+      renderNotices(latestState);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function handleRearmErrorReporting(btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const st = await api().RearmErrorReporting();
+      transientTelemetryError = "";
+      render(st);
+    } catch (err) {
+      transientTelemetryError = "Failed to re-arm error reporting: " + err;
+      renderNotices(latestState);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function formatPendingErrorWirePayload(item) {
+    const payload = {
+      category: item.category || "other",
+      errorCode: item.errorCode || "unknown_error",
+      summary: item.summary || "",
+    };
+    if (item.detail && Object.keys(item.detail).length > 0) {
+      payload.detail = item.detail;
+    }
+    payload.helperVersion = item.helperVersion || "dev";
+    payload.platform = item.platform || "";
+    return JSON.stringify(payload, null, 2);
+  }
+
+  function buildNotices(state) {
+    if (!state) return [];
+    const notices = [];
+    const sync = state.sync || {};
+    const tel = state.telemetry || {};
+    const upd = state.update || {};
+    const clients = sync.gameClients || [];
+
+    if (sync.circuitOpen) {
+      const countLabel = `${sync.consecutiveFailures || 0}/${sync.maxFailures || 5} consecutive failures`;
+      const errDetail = sync.circuitError || sync.lastError || "";
+      notices.push({
+        key: "circuit-sync",
+        priority: 100,
+        kind: "error",
+        title: "GhostProtocol / Sync Paused (Circuit Breaker Open)",
+        detail: errDetail ? `${countLabel}: ${errDetail}` : countLabel,
+        actions: [{ label: "Re-arm", primary: true, onClick: (btn) => handleRearmSync(btn) }],
+      });
+    }
+    if (tel.circuitOpen) {
+      notices.push({
+        key: "circuit-telemetry",
+        priority: 100,
+        kind: "error",
+        title: "Telemetry Paused (Circuit Breaker Open)",
+        detail: tel.circuitError || "",
+        actions: [{ label: "Re-arm Telemetry", primary: true, onClick: (btn) => handleRearmTelemetry(btn) }],
+      });
+    }
+    if (tel.errorCircuitOpen) {
+      notices.push({
+        key: "circuit-error-reporting",
+        priority: 100,
+        kind: "error",
+        title: "Error Reporting Paused (Circuit Breaker Open)",
+        detail: tel.errorCircuitError || "",
+        actions: [{ label: "Re-arm", primary: true, onClick: (btn) => handleRearmErrorReporting(btn) }],
+      });
+    }
+
+    const authErr = state.authError || transientAuthError;
+    if (authErr) {
+      const actions = !state.authError && transientAuthError
+        ? [{ label: "Dismiss", onClick: () => { transientAuthError = ""; renderNotices(latestState); } }]
+        : [];
+      notices.push({
+        key: "error-auth",
+        priority: 90,
+        kind: "error",
+        title: "Authentication Error",
+        detail: authErr,
+        actions,
+      });
+    }
+
+    const syncErr = sync.lastError || transientSyncError;
+    if (syncErr && !sync.circuitOpen) {
+      const actions = !sync.lastError && transientSyncError
+        ? [{ label: "Dismiss", onClick: () => { transientSyncError = ""; renderNotices(latestState); } }]
+        : [];
+      notices.push({
+        key: "error-sync",
+        priority: 90,
+        kind: "error",
+        title: "Sync Error",
+        detail: syncErr,
+        actions,
+      });
+    }
+
+    const telErr = (!tel.circuitOpen && tel.lastError) || transientTelemetryError;
+    if (telErr) {
+      const actions = !tel.lastError && transientTelemetryError
+        ? [{ label: "Dismiss", onClick: () => { transientTelemetryError = ""; renderNotices(latestState); } }]
+        : [];
+      notices.push({
+        key: "error-telemetry",
+        priority: 90,
+        kind: "error",
+        title: "Telemetry Error",
+        detail: telErr,
+        actions,
+      });
+    }
+
+    const pendingErrors = tel.pendingErrors || [];
+    if (pendingErrors.length > 1) {
+      const previewList = pendingErrors.map((item) => JSON.parse(formatPendingErrorWirePayload(item)));
+      notices.push({
+        key: "pending-errors-all",
+        priority: 76,
+        kind: "warn",
+        title: `Error Reporting: ${pendingErrors.length} failures can be sent to Reapers Arsenal for triage`,
+        detail: pendingErrors
+          .slice(0, 3)
+          .map((p) => `[${p.subjectLabel || "data"}] ${p.summary || p.errorCode}`)
+          .join(" · "),
+        expandSummary: `What will be sent (${pendingErrors.length} reports)`,
+        expandText: JSON.stringify(previewList, null, 2),
+        actions: [
+          {
+            label: "Send all",
+            primary: true,
+            onClick: async () => {
+              try {
+                const st = await api().SendAllPendingErrorReports();
+                render(st);
+              } catch (err) {
+                transientTelemetryError = "Failed to send error reports: " + err;
+                renderNotices(latestState);
+              }
+            },
+          },
+          {
+            label: "Ignore all",
+            onClick: async () => {
+              const st = await api().IgnoreAllPendingErrorReports();
+              render(st);
+            },
+          },
+        ],
+      });
+    }
+    for (const item of pendingErrors) {
+      const subject = item.subjectLabel || "data";
+      const prefix = item.count > 1 ? `(${item.count}x) ` : "";
+      notices.push({
+        key: `pending-error:${item.id}`,
+        priority: 75,
+        kind: "warn",
+        title: `Error Reporting: Failed to add ${subject} due to an error - Helper can send these failures to Reapers Arsenal for triage`,
+        detail: item.summary ? `${prefix}${item.summary}` : "",
+        expandSummary: "What will be sent",
+        expandText: formatPendingErrorWirePayload(item),
+        actions: [
+          {
+            label: "Send",
+            primary: true,
+            onClick: async () => {
+              try {
+                const st = await api().SendPendingErrorReport(item.id);
+                render(st);
+              } catch (err) {
+                transientTelemetryError = "Failed to send error report: " + err;
+                renderNotices(latestState);
+              }
+            },
+          },
+          {
+            label: "Ignore",
+            onClick: async () => {
+              const st = await api().IgnorePendingErrorReport(item.id);
+              render(st);
+            },
+          },
+        ],
+      });
+    }
+
+    if (tel.showWarning) {
+      notices.push({
+        key: "telemetry-warning",
+        priority: 65,
+        kind: "telemetry-warn",
+        title: "Reapers Arsenal is using your in-game location to provide a proximity warning system to reduce friendly-fire incidents, if you wish to opt out of this feature then click 'Pause Status' below",
+        detail: "",
+        actions: [
+          {
+            label: "Dismiss",
+            onClick: async () => render(await api().DismissTelemetryWarning()),
+          },
+        ],
+      });
+    }
+
+    if (state.characterMismatch) {
+      notices.push({
+        key: "character-mismatch",
+        priority: 60,
+        kind: "warn",
+        title: "Character Mismatch",
+        detail: "Local EVE Frontier character differs from your Reapers Arsenal submission character. Submissions will be attributed to your connected Reapers Arsenal character.",
+        actions: [],
+      });
+    }
+
+    if (sync.miningNote) {
+      notices.push({
+        key: "mining-note",
+        priority: 60,
+        kind: "warn",
+        title: "Mining Sync",
+        detail: sync.miningNote,
+        actions: [],
+      });
+    }
+
+    if (upd.state === "error") {
+      notices.push({
+        key: "update-error",
+        priority: 60,
+        kind: "warn",
+        title: upd.error ? `Auto-update error: ${upd.error}` : (upd.message || "Auto-update failed."),
+        detail: "",
+        actions: [],
+      });
+    }
+
+    if (sync.clientRunning && sync.cliExists && clients.length === 0) {
+      notices.push({
+        key: "ghost-enable-help",
+        priority: 40,
+        kind: "info",
+        title: "No characters were available via Ghost Protocol.",
+        detail: "In-game go to Settings → Ghost Protocol and check 'Allow external programs'.",
+        actions: [],
+      });
+    }
+
+    if (sync.killmailNote) {
+      notices.push({
+        key: "killmail-note",
+        priority: 40,
+        kind: "info",
+        title: "Killmail Sync",
+        detail: sync.killmailNote,
+        actions: [],
+      });
+    }
+
+    if (upd.state === "downloading" || upd.state === "applying" || upd.state === "restarting") {
+      notices.push({
+        key: "update-progress",
+        priority: 40,
+        kind: "info",
+        title: upd.message || "Updating Reapers Helper…",
+        detail: "",
+        actions: [],
+      });
+    } else if (upd.state === "updated") {
+      notices.push({
+        key: "update-installed",
+        priority: 40,
+        kind: "ok",
+        title: upd.message || "Update installed — please restart Reapers Helper.",
+        detail: "",
+        actions: [],
+      });
+    }
+
+    notices.sort((a, b) => b.priority - a.priority);
+    return notices;
+  }
+
+  function renderActiveNotice() {
+    const stack = el("notice-stack");
+    const banner = el("notice-banner");
+    const nav = el("notice-nav");
+    const counter = el("notice-counter");
+    const titleEl = el("notice-title");
+    const detailEl = el("notice-detail");
+    const expandEl = el("notice-expand");
+    const expandSummaryEl = el("notice-expand-summary");
+    const expandPreEl = el("notice-expand-pre");
+    const actionsEl = el("notice-actions");
+    if (!stack || !banner) return;
+
+    if (!currentNotices.length) {
+      stack.hidden = true;
+      actionsEl.textContent = "";
+      lastRenderedNoticeSig = "";
+      lastRenderedNoticeKey = "";
+      if (expandEl) {
+        expandEl.hidden = true;
+        expandEl.open = false;
+      }
+      schedulePanelLayout();
+      return;
+    }
+
+    let idx = currentNotices.findIndex((n) => n.key === activeNoticeKey);
+    if (idx < 0) {
+      idx = 0;
+      activeNoticeKey = currentNotices[0].key;
+    }
+    const notice = currentNotices[idx];
+    stack.hidden = false;
+
+    if (currentNotices.length > 1) {
+      nav.hidden = false;
+      counter.textContent = `${idx + 1}/${currentNotices.length}`;
+    } else {
+      nav.hidden = true;
+    }
+
+    const acts = notice.actions || [];
+    const sig = [
+      notice.key,
+      notice.kind || "info",
+      notice.title || "",
+      notice.detail || "",
+      notice.expandSummary || "",
+      notice.expandText || "",
+      acts.map((a) => `${a.label}:${!!a.primary}:${busyNoticeActions.has(`${notice.key}:${a.label}`)}`).join(","),
+    ].join("\u0000");
+
+    if (sig === lastRenderedNoticeSig) {
+      return;
+    }
+    const sameNoticeKey = notice.key === lastRenderedNoticeKey;
+    const prevExpandOpen = !!(sameNoticeKey && expandEl && expandEl.open);
+    lastRenderedNoticeSig = sig;
+    lastRenderedNoticeKey = notice.key;
+
+    banner.className = `alert notice-banner alert-${notice.kind || "info"}`;
+    banner.setAttribute("role", notice.kind === "error" ? "alert" : "status");
+
+    titleEl.textContent = notice.title || "";
+    if (notice.detail) {
+      detailEl.hidden = false;
+      detailEl.textContent = notice.detail;
+    } else {
+      detailEl.hidden = true;
+      detailEl.textContent = "";
+    }
+
+    if (expandEl && expandSummaryEl && expandPreEl) {
+      if (notice.expandText) {
+        expandEl.hidden = false;
+        expandEl.open = prevExpandOpen;
+        expandSummaryEl.textContent = notice.expandSummary || "What will be sent";
+        expandPreEl.textContent = notice.expandText;
+      } else {
+        expandEl.hidden = true;
+        expandEl.open = false;
+        expandPreEl.textContent = "";
+      }
+    }
+
+    actionsEl.textContent = "";
+    if (acts.length > 0) {
+      actionsEl.hidden = false;
+      for (const act of acts) {
+        const actionId = `${notice.key}:${act.label}`;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = act.primary ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
+        btn.textContent = act.label;
+        btn.disabled = busyNoticeActions.has(actionId);
+        btn.addEventListener("click", async () => {
+          if (busyNoticeActions.has(actionId)) return;
+          busyNoticeActions.add(actionId);
+          btn.disabled = true;
+          try {
+            await act.onClick(btn);
+          } finally {
+            busyNoticeActions.delete(actionId);
+            btn.disabled = false;
+            lastRenderedNoticeSig = "";
+            renderActiveNotice();
+          }
+        });
+        actionsEl.appendChild(btn);
+      }
+    } else {
+      actionsEl.hidden = true;
+    }
+    schedulePanelLayout();
+  }
+
+  function renderNotices(state) {
+    const notices = buildNotices(state);
+    const prevIdx = notices.findIndex((n) => n.key === activeNoticeKey);
+    const currentPriority = prevIdx >= 0 ? notices[prevIdx].priority : -1;
+    const hasNewHigherPriority = notices.some(
+      (n) => !knownNoticeKeys.has(n.key) && n.priority > currentPriority
+    );
+
+    const nextErrorKeys = new Set();
+    for (const n of notices) {
+      if (n.kind === "error") {
+        nextErrorKeys.add(n.key);
+        if (!loggedErrorNoticeKeys.has(n.key)) {
+          logClientError(`${n.key}: ${n.detail || n.title}`);
+        }
+      }
+    }
+    loggedErrorNoticeKeys = nextErrorKeys;
+
+    currentNotices = notices;
+    if (!notices.length) {
+      activeNoticeKey = "";
+    } else if (hasNewHigherPriority || prevIdx < 0) {
+      activeNoticeKey = notices[0].key;
+    }
+    knownNoticeKeys = new Set(notices.map((n) => n.key));
+    renderActiveNotice();
+  }
+
+  function stepNotice(delta) {
+    if (currentNotices.length <= 1) return;
+    let idx = currentNotices.findIndex((n) => n.key === activeNoticeKey);
+    if (idx < 0) idx = 0;
+    const next = (idx + delta + currentNotices.length) % currentNotices.length;
+    activeNoticeKey = currentNotices[next].key;
+    renderActiveNotice();
   }
 
   let sitrepTimer = 0;
@@ -370,8 +921,6 @@
   }
 
   function fillSettingsForm(settings) {
-    el("set-fit-enabled").checked = !!settings.fitPromptEnabled;
-    el("set-fit-minutes").value = settings.fitCheckMinutes;
     el("set-sitrep-seconds").value = settings.sitrepRefreshSeconds;
     el("set-sync-seconds").value = settings.syncIntervalSeconds;
     el("set-minimize-tray").checked = !!settings.minimizeToTray;
@@ -379,8 +928,6 @@
 
   function readSettingsForm() {
     return {
-      fitPromptEnabled: el("set-fit-enabled").checked,
-      fitCheckMinutes: parseInt(el("set-fit-minutes").value, 10) || 0,
       sitrepRefreshSeconds: parseInt(el("set-sitrep-seconds").value, 10) || 0,
       syncIntervalSeconds: parseInt(el("set-sync-seconds").value, 10) || 0,
       minimizeToTray: el("set-minimize-tray").checked,
@@ -527,23 +1074,42 @@
   }
 
   async function init() {
+    applyUIScale(loadSavedUIScale());
     setDefaultSitrepTime();
+
+    window.addEventListener("keydown", (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") {
+        e.preventDefault();
+        applyUIScale(currentUIScale + UI_SCALE_STEP);
+      } else if (e.key === "-" || e.key === "_" || e.code === "NumpadSubtract") {
+        e.preventDefault();
+        applyUIScale(currentUIScale - UI_SCALE_STEP);
+      } else if (e.key === "0" || e.code === "Numpad0") {
+        e.preventDefault();
+        applyUIScale(1.0);
+      }
+    });
 
     el("btn-login").addEventListener("click", async () => {
       try {
+        transientAuthError = "";
         const st = await api().Login();
         render(st);
       } catch (err) {
-        setAlert(el("auth-error"), String(err), "error");
+        transientAuthError = String(err);
+        renderNotices(latestState);
       }
     });
 
     el("btn-logout").addEventListener("click", async () => {
       try {
+        transientAuthError = "";
         const st = await api().Logout();
         render(st);
       } catch (err) {
-        setAlert(el("auth-error"), String(err), "error");
+        transientAuthError = String(err);
+        renderNotices(latestState);
       }
     });
 
@@ -580,10 +1146,12 @@
       const btn = el("btn-choose-cli");
       btn.disabled = true;
       try {
+        transientSyncError = "";
         const st = await api().ChooseGhostCLI();
         render(st);
       } catch (err) {
-        setAlert(el("sync-error"), "Failed to select GhostProtocol CLI: " + err, "error");
+        transientSyncError = "Failed to select GhostProtocol CLI: " + err;
+        renderNotices(latestState);
       } finally {
         btn.disabled = !!(latestState && latestState.cliEnvOverride);
       }
@@ -593,10 +1161,12 @@
       const btn = el("btn-reset-cli");
       btn.disabled = true;
       try {
+        transientSyncError = "";
         const st = await api().ResetGhostCLI();
         render(st);
       } catch (err) {
-        setAlert(el("sync-error"), "Failed to reset GhostProtocol CLI: " + err, "error");
+        transientSyncError = "Failed to reset GhostProtocol CLI: " + err;
+        renderNotices(latestState);
       } finally {
         btn.disabled = false;
       }
@@ -607,10 +1177,12 @@
       btn.disabled = true;
       btn.textContent = "Approve in game…";
       try {
+        transientSyncError = "";
         const st = await api().PairGhostProtocol(el("game-char-select").value);
         render(st);
       } catch (err) {
-        setAlert(el("sync-error"), "Pairing failed: " + err, "error");
+        transientSyncError = "Pairing failed: " + err;
+        renderNotices(latestState);
       } finally {
         btn.disabled = false;
         btn.textContent = "Pair (observe)";
@@ -628,26 +1200,14 @@
       render(st);
     });
 
-    const handleRearm = async () => {
-      const btnCard = el("btn-rearm");
-      const btnBanner = el("btn-rearm-banner");
-      if (btnCard) btnCard.disabled = true;
-      if (btnBanner) btnBanner.disabled = true;
-      try {
-        const st = await api().RearmSync();
-        render(st);
-      } catch (err) {
-        setAlert(el("sync-error"), "Failed to re-arm sync: " + err, "error");
-      } finally {
-        if (btnCard) btnCard.disabled = false;
-        if (btnBanner) btnBanner.disabled = false;
-      }
-    };
     if (el("btn-rearm")) {
-      el("btn-rearm").addEventListener("click", handleRearm);
+      el("btn-rearm").addEventListener("click", () => handleRearmSync(el("btn-rearm")));
     }
-    if (el("btn-rearm-banner")) {
-      el("btn-rearm-banner").addEventListener("click", handleRearm);
+    if (el("btn-notice-prev")) {
+      el("btn-notice-prev").addEventListener("click", () => stepNotice(-1));
+    }
+    if (el("btn-notice-next")) {
+      el("btn-notice-next").addEventListener("click", () => stepNotice(1));
     }
 
     el("btn-inspect-fit").addEventListener("click", async () => {
@@ -805,28 +1365,6 @@
       if (e.key === "Escape" && !el("settings-modal").hidden) closeSettings();
     });
 
-    el("btn-fit-prompt-submit").addEventListener("click", async () => {
-      const btn = el("btn-fit-prompt-submit");
-      btn.disabled = true;
-      try {
-        const saved = await api().SubmitPromptedFit();
-        setAlert(el("fit-feedback"), `Saved fitting "${saved.name}" (id ${saved.id}).`, "ok");
-      } catch (err) {
-        setAlert(el("fit-feedback"), String(err), "error");
-      } finally {
-        btn.disabled = false;
-      }
-    });
-    el("btn-fit-prompt-later").addEventListener("click", async () => render(await api().DismissFitPrompt(false)));
-    el("btn-fit-prompt-never").addEventListener("click", async () => render(await api().DismissFitPrompt(true)));
-    el("btn-fit-prompt-report").addEventListener("click", async () => {
-      try {
-        await api().ReportUnsupportedFit();
-      } catch (err) {
-        setAlert(el("fit-feedback"), String(err), "error");
-      }
-    });
-
     window.addEventListener("resize", saveWindowStateSoon);
     window.addEventListener("blur", saveWindowStateSoon);
 
@@ -853,6 +1391,38 @@
     el("btn-copy-unmapped").addEventListener("click", (e) => {
       const list = (latestState && latestState.sync && latestState.sync.unmappedKills) || [];
       copyText(JSON.stringify(list, null, 2), e.currentTarget);
+    });
+    el("btn-pause-status").addEventListener("click", async () => {
+      const isPaused = latestState && latestState.telemetry && latestState.telemetry.paused;
+      if (isPaused) {
+        render(await api().ResumeTelemetryStatus());
+      } else {
+        const dur = el("telemetry-pause-duration").value || "1h";
+        render(await api().PauseTelemetryStatus(dur));
+      }
+    });
+    el("btn-enable-telemetry").addEventListener("click", async () => {
+      try {
+        transientTelemetryError = "";
+        render(await api().AcceptTelemetryUpgrade());
+      } catch (err) {
+        transientTelemetryError = String(err);
+        renderNotices(latestState);
+      }
+    });
+    el("btn-rearm-telemetry").addEventListener("click", () => handleRearmTelemetry(el("btn-rearm-telemetry")));
+    el("btn-telemetry-upgrade-accept").addEventListener("click", async () => {
+      el("telemetry-upgrade-modal").hidden = true;
+      try {
+        transientTelemetryError = "";
+        render(await api().AcceptTelemetryUpgrade());
+      } catch (err) {
+        transientTelemetryError = String(err);
+        renderNotices(latestState);
+      }
+    });
+    el("btn-telemetry-upgrade-later").addEventListener("click", async () => {
+      render(await api().DismissTelemetryUpgrade());
     });
     if (api()) {
       const initial = await api().GetState();

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +13,6 @@ import (
 
 	"github.com/frontier-reapers/reapers-helper/internal/arsenal"
 	"github.com/frontier-reapers/reapers-helper/internal/config"
-	"github.com/frontier-reapers/reapers-helper/internal/fitwatch"
 	"github.com/frontier-reapers/reapers-helper/internal/ghost"
 	"github.com/frontier-reapers/reapers-helper/internal/keychain"
 	"github.com/frontier-reapers/reapers-helper/internal/oauth"
@@ -91,107 +89,29 @@ func TestSettingsPersistValidateAndApply(t *testing.T) {
 	h := newFitHarness(t, 98357)
 	app := h.app
 	view := app.GetSettings()
-	if !view.Settings.FitPromptEnabled || view.Settings.FitCheckMinutes != 10 || view.Path != h.prefsPath {
+	if view.Settings.SitrepRefreshSeconds != 60 || view.Settings.SyncIntervalSeconds != 30 || view.Path != h.prefsPath {
 		t.Fatalf("unexpected defaults: %+v", view)
 	}
 
 	bad := view.Settings
-	bad.FitCheckMinutes = 0
+	bad.SyncIntervalSeconds = 0
 	if _, err := app.SaveSettings(bad); err == nil {
 		t.Fatalf("invalid settings must be rejected")
 	}
 
 	next := view.Settings
-	next.FitCheckMinutes = 30
+	next.SitrepRefreshSeconds = 120
 	next.SyncIntervalSeconds = 120
 	next.MinimizeToTray = false
 	st, err := app.SaveSettings(next)
-	if err != nil || st.Settings.FitCheckMinutes != 30 || st.MinimizeToTray {
+	if err != nil || st.Settings.SitrepRefreshSeconds != 120 || st.MinimizeToTray {
 		t.Fatalf("SaveSettings = %+v, %v", st, err)
 	}
 	if got := config.LoadPreferences(h.prefsPath).EffectiveSettings(app.cfg); got != next {
 		t.Fatalf("settings not persisted: %+v", got)
 	}
-	if reset, err := app.ResetSettings(); err != nil || reset.Settings.FitCheckMinutes != 10 {
+	if reset, err := app.ResetSettings(); err != nil || reset.Settings.SitrepRefreshSeconds != 60 {
 		t.Fatalf("ResetSettings = %+v, %v", reset, err)
-	}
-}
-
-func TestFitPromptSubmitDismissAndInterval(t *testing.T) {
-	h := newFitHarness(t, 98357)
-	app := h.app
-	ctx := context.Background()
-
-	app.fitWatchTick(ctx)
-	st := app.GetState()
-	if st.FitPrompt == nil || st.FitPrompt.Kind != fitwatch.KindSubmit {
-		t.Fatalf("expected a submit prompt, got %+v", st.FitPrompt)
-	}
-
-	// The configured interval (10 min default) prevents another check right away.
-	app.setFitPrompt(nil)
-	app.fitWatchTick(ctx)
-	if app.GetState().FitPrompt != nil {
-		t.Fatalf("a second check inside the interval must not run")
-	}
-
-	// Submitting clears the prompt and remembers the fit.
-	app.resetFitState()
-	app.fitWatchTick(ctx)
-	if _, err := app.SubmitPromptedFit(); err != nil || h.posted != 1 {
-		t.Fatalf("SubmitPromptedFit err=%v posted=%d", err, h.posted)
-	}
-	app.resetFitState()
-	app.fitWatchTick(ctx)
-	if app.GetState().FitPrompt != nil {
-		t.Fatalf("a fit just submitted must not prompt again")
-	}
-
-	// "Don't ask again" persists across a fresh watcher (restart).
-	h2 := newFitHarness(t, 98357)
-	h2.app.fitWatchTick(ctx)
-	if h2.app.GetState().FitPrompt == nil {
-		t.Fatalf("expected prompt")
-	}
-	h2.app.DismissFitPrompt(true)
-	if !config.LoadPreferences(h2.prefsPath).IsFitDismissed(h2.app.prefs.DismissedFits[0]) {
-		t.Fatalf("dismissed fit not persisted")
-	}
-	h2.app.fitwatch = fitwatch.New(h2.app.ghost, h2.app.api)
-	h2.app.resetFitState()
-	h2.app.fitWatchTick(ctx)
-	if h2.app.GetState().FitPrompt != nil {
-		t.Fatalf("permanently dismissed fit must not prompt after restart")
-	}
-
-	// Disabling the prompt clears it and stops checks.
-	h3 := newFitHarness(t, 98357)
-	h3.app.fitWatchTick(ctx)
-	off := h3.app.settings()
-	off.FitPromptEnabled = false
-	if _, err := h3.app.SaveSettings(off); err != nil || h3.app.GetState().FitPrompt != nil {
-		t.Fatalf("disabling must clear the prompt: %v", err)
-	}
-}
-
-func TestUnsupportedHullPromptOffersBugReport(t *testing.T) {
-	h := newFitHarness(t, 987654321)
-	h.app.fitWatchTick(context.Background())
-	p := h.app.GetState().FitPrompt
-	if p == nil || p.Kind != fitwatch.KindUnsupported || len(p.Unsupported) != 1 {
-		t.Fatalf("expected unsupported prompt, got %+v", p)
-	}
-	var opened string
-	h.app.openURLFn = func(u string) error { opened = u; return nil }
-	if err := h.app.ReportUnsupportedFit(); err != nil || !strings.Contains(opened, "issues/new") || !strings.Contains(opened, "987654321") {
-		t.Fatalf("report url = %q err=%v", opened, err)
-	}
-	h.app.DismissFitPrompt(false)
-	if h.app.GetState().FitPrompt != nil {
-		t.Fatalf("dismissed unsupported prompt must hide")
-	}
-	if err := h.app.ReportUnsupportedFit(); err == nil {
-		t.Fatalf("nothing to report after dismissal")
 	}
 }
 

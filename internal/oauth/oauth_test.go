@@ -18,14 +18,14 @@ import (
 
 func TestOAuthLoginRefreshLogout(t *testing.T) {
 	var (
-		mu              sync.Mutex
-		registeredName  string
-		expectedCh      string
-		refreshCalls    int
-		revokedToken    string
-		currentRefresh  = "ref-1"
-		expectedClient  = "client-abc"
-		expectedOrigin  string
+		mu             sync.Mutex
+		registeredName string
+		expectedCh     string
+		refreshCalls   int
+		revokedToken   string
+		currentRefresh = "ref-1"
+		expectedClient = "client-abc"
+		expectedOrigin string
 	)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
