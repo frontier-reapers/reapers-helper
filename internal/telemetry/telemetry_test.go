@@ -75,9 +75,9 @@ func TestRedactorScrubsNamesPathsTokensAndWallets(t *testing.T) {
 		},
 		{
 			name:        "bearer, jwt, opaque secret token, wallet, and email",
-			in:          "Bearer tok.123 secret=rpr_live_9f8e7d6c5b4a3210fedcba9876543210z alice@example.com 0x" + strings.Repeat("a", 64) + " telemetry_collection_error_rate_limited",
+			in:          "Bearer tok.123 token=" + "opaque_" + strings.Repeat("a1", 14) + "z" + " alice@example.com 0x" + strings.Repeat("a", 64) + " telemetry_collection_error_rate_limited",
 			mustContain: []string{"telemetry_collection_error_rate_limited", RedactedMarker},
-			mustScrub:   []string{"tok.123", "rpr_live_9f8e7d6c5b4a3210fedcba9876543210z", "alice@example.com", strings.Repeat("a", 64)},
+			mustScrub:   []string{"tok.123", "opaque_" + strings.Repeat("a1", 14) + "z", "alice@example.com", strings.Repeat("a", 64)},
 		},
 		{
 			name:        "embedded JSON name keys and quoted third-party role names",
