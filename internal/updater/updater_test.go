@@ -500,3 +500,115 @@ func TestStoreManagedMSIXNotifiesAndBlocksSelfUpdate(t *testing.T) {
 		t.Fatalf("fallback StoreURL = %q, want ms-windows-store://downloadsandupdates", got)
 	}
 }
+
+func TestManualCheckBypassesIntervalAndDebounces5Seconds(t *testing.T) {
+	assetName := AssetName(runtime.GOOS, runtime.GOARCH)
+	var hits atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		if r.URL.Path != "/repos/frontier-reapers/reapers-helper/releases/latest" {
+			http.NotFound(w, r)
+			return
+		}
+		if n == 1 {
+			_ = json.NewEncoder(w).Encode(githubRelease{TagName: "v0.1.0"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(githubRelease{
+			TagName: "v0.2.0",
+			HTMLURL: "https://github.com/frontier-reapers/reapers-helper/releases/tag/v0.2.0",
+			Assets: []githubAsset{
+				{Name: assetName, BrowserDownloadURL: srv.URL + "/download/" + assetName},
+				{Name: "SHA256SUMS.txt", BrowserDownloadURL: srv.URL + "/download/SHA256SUMS.txt"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	u := New(Options{
+		Enabled:           true,
+		Repo:              "frontier-reapers/reapers-helper",
+		CurrentVersion:    "v0.1.0",
+		CheckInterval:     4 * time.Hour,
+		StartupDelay:      -1,
+		RestartDelay:      -1,
+		StatePath:         filepath.Join(t.TempDir(), "updater-state.json"),
+		APIBaseURL:        srv.URL,
+		AllowLoopbackHTTP: true,
+		HTTPClient:        srv.Client(),
+		Now:               func() time.Time { return now },
+	})
+
+	u.CheckForUpdate(context.Background())
+	if hits.Load() != 1 || u.Status().State != "up_to_date" {
+		t.Fatalf("initial check: hits=%d status=%+v", hits.Load(), u.Status())
+	}
+
+	// Well within the 4h interval: manual check must run immediately.
+	now = now.Add(time.Minute)
+	st := u.CheckForUpdateNow(context.Background())
+	if hits.Load() != 2 || st.State != "available" || st.LatestVersion != "v0.2.0" {
+		t.Fatalf("manual check: hits=%d status=%+v", hits.Load(), st)
+	}
+
+	// Repeated clicks inside the 5s debounce window must not hit GitHub.
+	now = now.Add(2 * time.Second)
+	u.CheckForUpdateNow(context.Background())
+	now = now.Add(2 * time.Second)
+	u.CheckForUpdateNow(context.Background())
+	if hits.Load() != 2 {
+		t.Fatalf("expected manual check debounce within 5s; hits=%d, want 2", hits.Load())
+	}
+
+	// At 5s elapsed, manual check must run again.
+	now = now.Add(time.Second)
+	u.CheckForUpdateNow(context.Background())
+	if hits.Load() != 3 {
+		t.Fatalf("expected manual check after 5s debounce; hits=%d, want 3", hits.Load())
+	}
+}
+
+func TestManualCheckOnDevBuildReportsLatestWithoutEnablingApply(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_ = json.NewEncoder(w).Encode(githubRelease{
+			TagName: "v0.2.4",
+			HTMLURL: "https://github.com/frontier-reapers/reapers-helper/releases/tag/v0.2.4",
+		})
+	}))
+	defer srv.Close()
+
+	u := New(Options{
+		Enabled:           true,
+		Repo:              "frontier-reapers/reapers-helper",
+		CurrentVersion:    "dev",
+		StartupDelay:      -1,
+		RestartDelay:      -1,
+		StatePath:         filepath.Join(t.TempDir(), "state.json"),
+		APIBaseURL:        srv.URL,
+		AllowLoopbackHTTP: true,
+		HTTPClient:        srv.Client(),
+	})
+
+	u.CheckForUpdate(context.Background())
+	if hits.Load() != 0 {
+		t.Fatalf("background dev check made %d requests, want 0", hits.Load())
+	}
+
+	st := u.CheckForUpdateNow(context.Background())
+	if hits.Load() != 1 {
+		t.Fatalf("manual dev check made %d requests, want 1", hits.Load())
+	}
+	if st.State != "disabled" || st.LatestVersion != "v0.2.4" || st.ReleaseURL == "" {
+		t.Fatalf("unexpected dev manual check status: %+v", st)
+	}
+	if !strings.Contains(st.Message, "v0.2.4") {
+		t.Fatalf("expected latest release in message, got %q", st.Message)
+	}
+	if err := u.ApplyUpdate(context.Background()); err == nil {
+		t.Fatalf("expected ApplyUpdate to remain disabled on dev build")
+	}
+}

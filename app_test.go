@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -489,5 +490,56 @@ func TestAppApplyUpdateAndOpenRelease(t *testing.T) {
 	}
 	if err := app.OpenUpdateStore(); err == nil || !strings.Contains(err.Error(), "no Microsoft Store URL") {
 		t.Fatalf("expected no Microsoft Store URL error, got %v", err)
+	}
+}
+
+func TestAppCheckForUpdateTriggersImmediateCheck(t *testing.T) {
+	assetName := updater.AssetName(goruntime.GOOS, goruntime.GOARCH)
+	hits := 0
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tag_name": "v0.2.0",
+			"html_url": "https://github.com/frontier-reapers/reapers-helper/releases/tag/v0.2.0",
+			"assets": []map[string]any{
+				{"name": assetName, "browser_download_url": srv.URL + "/" + assetName},
+				{"name": "SHA256SUMS.txt", "browser_download_url": srv.URL + "/sums"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	upd := updater.New(updater.Options{
+		Enabled:           true,
+		Repo:              "frontier-reapers/reapers-helper",
+		CurrentVersion:    "v0.1.0",
+		CheckInterval:     4 * time.Hour,
+		StartupDelay:      -1,
+		RestartDelay:      -1,
+		StatePath:         filepath.Join(t.TempDir(), "updater-state.json"),
+		APIBaseURL:        srv.URL,
+		AllowLoopbackHTTP: true,
+		HTTPClient:        srv.Client(),
+		Now:               func() time.Time { return now },
+	})
+	cfg := config.Config{Origin: "https://arsenal.reapers.win"}
+	oauthMgr := oauth.NewManager(oauth.Options{
+		Origin: cfg.Origin,
+		Store:  keychain.NewMemoryStore(),
+	})
+	ghostClient := ghost.NewClient(ghost.ResolvedCLI{}, "reapers-helper", "observe", stubRunner{})
+	app := newAppWithDeps(cfg, oauthMgr, arsenal.NewClient(cfg.Origin, oauthMgr, nil), ghostClient, stubProc(false), upd)
+
+	st := app.CheckForUpdate()
+	if hits != 1 || st.Update.State != "available" || st.Update.LatestVersion != "v0.2.0" {
+		t.Fatalf("CheckForUpdate: hits=%d update=%+v", hits, st.Update)
+	}
+
+	// Second immediate click within 5s must be debounced.
+	st2 := app.CheckForUpdate()
+	if hits != 1 || st2.Update.State != "available" {
+		t.Fatalf("debounced CheckForUpdate: hits=%d update=%+v", hits, st2.Update)
 	}
 }

@@ -14,7 +14,7 @@
       <div class="brand-text">
         <div class="brand-title-row">
           <h1>REAPERS HELPER</h1>
-          <span id="version-label" class="version-pill mono muted">dev</span>
+          <button id="version-label" class="version-pill mono muted" type="button" title="Click to check GitHub for updates" aria-label="Check GitHub for updates">dev</button>
         </div>
         <span id="origin-label" class="mono muted">https://arsenal.reapers.win</span>
       </div>
@@ -248,10 +248,10 @@
       <div class="settings-form">
         <p>Reapers Helper now supports <strong>opt-in</strong> presence, same-system friendly-fire proximity warnings, and redacted error diagnostics:</p>
         <ul class="small">
-          <li>Shares your <strong>Online / Offline / Paused</strong> status and current solar system (no location history). Automatically goes Offline after 12 minutes without a heartbeat.</li>
+          <li>Shares your <strong>Online / Offline / Paused</strong> status and <strong>In-Game Location</strong> (current EVE Frontier solar system only — never real-world or GPS location, and no location history). Automatically goes Offline after 12 minutes without a heartbeat.</li>
           <li>Shows other opted-in tribe members in the <strong>same system (0 ly)</strong> and highlights ships visible on grid via read-only <code>observe</code>.</li>
           <li>Offers to send deduplicated, redacted failure reports (up to 24/hour; names, paths, emails, wallets, tokens, and IPs replaced with <code>## REDACTED ##</code>) visible only to the Super-Admin.</li>
-          <li>You can pause status sharing for 1 hour, 1 day, 1 week, or indefinitely at any time with <strong>Pause Status</strong>.</li>
+          <li>You can pause in-game location and status sharing for 1 hour, 1 day, 1 week, or indefinitely at any time with <strong>Pause Status</strong>.</li>
         </ul>
         <div class="btn-group">
           <button id="btn-telemetry-upgrade-accept" class="btn btn-primary" type="button">Enable &amp; Upgrade Permissions</button>

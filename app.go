@@ -701,6 +701,26 @@ func (a *App) RearmSync() AppState {
 	return a.GetState()
 }
 
+// CheckForUpdate immediately checks GitHub Releases for a newer version
+// (debounced for 5 seconds inside the updater) and returns the updated AppState.
+func (a *App) CheckForUpdate() AppState {
+	if a.updater == nil {
+		return a.GetState()
+	}
+	a.mu.Lock()
+	baseCtx := a.ctx
+	a.mu.Unlock()
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, 30*time.Second)
+	defer cancel()
+
+	a.updater.CheckForUpdateNow(ctx)
+	a.emitState()
+	return a.GetState()
+}
+
 // ApplyUpdate downloads, SHA-256 verifies, installs, and relaunches a pending release
 // after explicit user confirmation in the UI.
 func (a *App) ApplyUpdate() (AppState, error) {

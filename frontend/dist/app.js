@@ -45,6 +45,12 @@
   let lastRenderedNoticeSig = "";
   let lastRenderedNoticeKey = "";
   let dismissedUpdateVersion = "";
+  const UPDATE_CHECK_DEBOUNCE_MS = 5000;
+  let updateCheckInFlight = false;
+  let updateCheckCooldownUntil = 0;
+  let updateCheckCooldownTimer = 0;
+  let manualUpdateNotice = null;
+  let manualUpdateNoticeTimer = 0;
 
   function api() {
     return window.go && window.go.main && window.go.main.App;
@@ -175,14 +181,32 @@
     return `${insp.assemblyName} (${parts.join(", ")})`;
   }
 
+  function syncVersionButton(state) {
+    const verEl = el("version-label");
+    if (!verEl) return;
+    const upd = (state && state.update) || {};
+    verEl.textContent = (state && state.version) || (latestState && latestState.version) || "dev";
+    const checking = updateCheckInFlight || upd.state === "checking";
+    const inCooldown = Date.now() < updateCheckCooldownUntil;
+    verEl.disabled = checking || inCooldown;
+    verEl.classList.toggle("is-checking", checking);
+    if (checking) {
+      verEl.title = "Checking GitHub for updates…";
+      verEl.setAttribute("aria-label", "Checking GitHub for updates");
+    } else if (inCooldown) {
+      verEl.title = "Recently checked — please wait a few seconds before checking again";
+      verEl.setAttribute("aria-label", "Recently checked for updates; wait a few seconds before checking again");
+    } else {
+      verEl.title = "Click to check GitHub for updates";
+      verEl.setAttribute("aria-label", "Check GitHub for updates");
+    }
+  }
+
   function render(state) {
     latestState = state;
     if (!state) return;
 
-    const verEl = el("version-label");
-    if (verEl) {
-      verEl.textContent = state.version || "dev";
-    }
+    syncVersionButton(state);
     el("origin-label").textContent = state.origin || "";
 
     const upd = state.update || {};
@@ -461,6 +485,66 @@
     }
   }
 
+  async function handleManualUpdateCheck() {
+    if (updateCheckInFlight || Date.now() < updateCheckCooldownUntil) return;
+    if (!api() || !api().CheckForUpdate) return;
+    updateCheckInFlight = true;
+    updateCheckCooldownUntil = Date.now() + UPDATE_CHECK_DEBOUNCE_MS;
+    dismissedUpdateVersion = "";
+    manualUpdateNotice = null;
+    if (manualUpdateNoticeTimer) {
+      clearTimeout(manualUpdateNoticeTimer);
+      manualUpdateNoticeTimer = 0;
+    }
+    if (updateCheckCooldownTimer) {
+      clearTimeout(updateCheckCooldownTimer);
+    }
+    updateCheckCooldownTimer = setTimeout(() => {
+      updateCheckCooldownTimer = 0;
+      syncVersionButton(latestState);
+    }, UPDATE_CHECK_DEBOUNCE_MS);
+    syncVersionButton(latestState);
+    try {
+      const st = await api().CheckForUpdate();
+      const upd = (st && st.update) || {};
+      if (upd.state === "up_to_date") {
+        manualUpdateNotice = {
+          kind: "ok",
+          title: "Reapers Helper is up to date",
+          detail: upd.latestVersion
+            ? `Current version ${st.version || upd.currentVersion} (latest GitHub release: ${upd.latestVersion})`
+            : "",
+        };
+        manualUpdateNoticeTimer = setTimeout(() => {
+          manualUpdateNoticeTimer = 0;
+          manualUpdateNotice = null;
+          renderNotices(latestState);
+        }, 6000);
+      } else if (upd.state === "disabled") {
+        manualUpdateNotice = {
+          kind: "info",
+          title: upd.message || "Update checks disabled for this build",
+          detail: "",
+          releaseUrl: upd.releaseUrl || "",
+        };
+      } else {
+        manualUpdateNotice = null;
+      }
+      render(st);
+    } catch (err) {
+      logClientError("Manual update check failed: " + err);
+      manualUpdateNotice = {
+        kind: "warn",
+        title: "Update check failed",
+        detail: String(err),
+      };
+      renderNotices(latestState);
+    } finally {
+      updateCheckInFlight = false;
+      syncVersionButton(latestState);
+    }
+  }
+
   async function handleApplyUpdate(btn) {
     if (btn) btn.disabled = true;
     try {
@@ -706,7 +790,7 @@
         key: "telemetry-warning",
         priority: 65,
         kind: "telemetry-warn",
-        title: "Reapers Arsenal is using your in-game location to provide a proximity warning system to reduce friendly-fire incidents, if you wish to opt out of this feature then click 'Pause Status' below",
+        title: "Reapers Arsenal is using your In-Game Location (EVE Frontier solar system — never GPS or real-world location) to provide a proximity warning system to reduce friendly-fire incidents. If you wish to opt out, click 'Pause Status' below.",
         detail: "",
         actions: [
           {
@@ -843,6 +927,43 @@
         title: upd.message || "Update installed — please restart Reapers Helper.",
         detail: "",
         actions: [],
+      });
+    }
+
+    if (
+      manualUpdateNotice &&
+      upd.state !== "available" &&
+      upd.state !== "error" &&
+      upd.state !== "downloading" &&
+      upd.state !== "applying" &&
+      upd.state !== "restarting" &&
+      upd.state !== "updated"
+    ) {
+      const actions = [];
+      if (manualUpdateNotice.releaseUrl) {
+        actions.push({
+          label: "Release Notes",
+          onClick: (btn) => handleOpenUpdateRelease(btn),
+        });
+      }
+      actions.push({
+        label: "Dismiss",
+        onClick: () => {
+          manualUpdateNotice = null;
+          if (manualUpdateNoticeTimer) {
+            clearTimeout(manualUpdateNoticeTimer);
+            manualUpdateNoticeTimer = 0;
+          }
+          renderNotices(latestState);
+        },
+      });
+      notices.push({
+        key: "manual-update-result",
+        priority: 45,
+        kind: manualUpdateNotice.kind || "info",
+        title: manualUpdateNotice.title || "",
+        detail: manualUpdateNotice.detail || "",
+        actions,
       });
     }
 
@@ -1183,6 +1304,10 @@
         applyUIScale(1.0);
       }
     });
+
+    if (el("version-label")) {
+      el("version-label").addEventListener("click", handleManualUpdateCheck);
+    }
 
     el("btn-login").addEventListener("click", async () => {
       try {
