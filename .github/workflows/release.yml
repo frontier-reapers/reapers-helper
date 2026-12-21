@@ -6,11 +6,13 @@ on:
       - "v*.*.*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     name: Build (${{ matrix.artifact }})
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -27,7 +29,7 @@ jobs:
           - os: windows-latest
             artifact: reapers-helper-windows-amd64.exe
             tags: desktop,production
-            ldflags: -s -w -H windowsgui
+            ldflags: -H windowsgui
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,11 +51,74 @@ jobs:
 
       - name: Build release binary
         shell: bash
+        env:
+          MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
         run: |
           mkdir -p dist
           VERSION_LDFLAG="-X github.com/frontier-reapers/reapers-helper/internal/version.Version=${{ github.ref_name }}"
+          if [ -n "${MSSTORE_PRODUCT_ID}" ]; then
+            VERSION_LDFLAG="${VERSION_LDFLAG} -X github.com/frontier-reapers/reapers-helper/internal/version.StoreProductID=${MSSTORE_PRODUCT_ID}"
+          fi
           if [ "${{ runner.os }}" = "Windows" ]; then
-            "$(go env GOPATH)/bin/wails" build -s -skipbindings -nosyncgomod -m -ldflags "${VERSION_LDFLAG}" -o "${{ matrix.artifact }}"
+            # Sync Windows PE FileVersion / ProductVersion in wails.json with the release tag.
+            RELEASE_VER="${GITHUB_REF_NAME#v}"
+            RELEASE_VER="${RELEASE_VER%%-*}"
+            jq --arg v "${RELEASE_VER}" '.info.productVersion = $v' wails.json > wails.json.tmp
+            mv wails.json.tmp wails.json
+
+            # Wails v2 hardcodes "-w -s" in Production mode; wrap `go` to keep Go symbol/DWARF
+            # tables on Windows release builds (reduces Microsoft Defender ML false positives)
+            # while still letting Wails generate the Windows icon, manifest, and VersionInfo .syso.
+            cat <<'EOF' > "${RUNNER_TEMP}/go_keep_symbols.go"
+          package main
+
+          import (
+          	"fmt"
+          	"os"
+          	"os/exec"
+          	"strings"
+          )
+
+          func stripWS(val string) string {
+          	var kept []string
+          	for _, tok := range strings.Fields(val) {
+          		if tok == "-s" || tok == "-w" {
+          			continue
+          		}
+          		kept = append(kept, tok)
+          	}
+          	return strings.Join(kept, " ")
+          }
+
+          func main() {
+          	args := append([]string(nil), os.Args[1:]...)
+          	for i := 0; i < len(args); i++ {
+          		if args[i] == "-ldflags" && i+1 < len(args) {
+          			args[i+1] = stripWS(args[i+1])
+          			i++
+          		} else if strings.HasPrefix(args[i], "-ldflags=") {
+          			args[i] = "-ldflags=" + stripWS(strings.TrimPrefix(args[i], "-ldflags="))
+          		}
+          	}
+          	fmt.Fprintf(os.Stderr, "go-keep-symbols: go %s\n", strings.Join(args, " "))
+          	cmd := exec.Command("go", args...)
+          	cmd.Stdout = os.Stdout
+          	cmd.Stderr = os.Stderr
+          	cmd.Stdin = os.Stdin
+          	if err := cmd.Run(); err != nil {
+          		if ee, ok := err.(*exec.ExitError); ok {
+          			os.Exit(ee.ExitCode())
+          		}
+          		fmt.Fprintf(os.Stderr, "go-keep-symbols: %v\n", err)
+          		os.Exit(1)
+          	}
+          }
+          EOF
+            go build -o "${RUNNER_TEMP}/go-keep-symbols.exe" "${RUNNER_TEMP}/go_keep_symbols.go"
+            "$(go env GOPATH)/bin/wails" build -s -skipbindings -nosyncgomod -m \
+              -compiler "${RUNNER_TEMP}/go-keep-symbols.exe" \
+              -ldflags "${VERSION_LDFLAG}" \
+              -o "${{ matrix.artifact }}"
             mv "build/bin/${{ matrix.artifact }}" "dist/${{ matrix.artifact }}"
           elif [ "${{ runner.os }}" = "macOS" ]; then
             GOOS=darwin GOARCH="${{ matrix.goarch }}" CGO_ENABLED=1 \
@@ -72,6 +137,83 @@ jobs:
             fi
           )
 
+      - name: Package Windows MSIX
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $ver = ($env:RELEASE_TAG -replace '^v', '') -replace '-.*$', ''
+          $msixVersion = "$ver.0"
+          $identityName = if ([string]::IsNullOrWhiteSpace($env:MSIX_IDENTITY_NAME)) { "FrontierReapers.ReapersHelper" } else { $env:MSIX_IDENTITY_NAME.Trim() }
+          $publisher = if ([string]::IsNullOrWhiteSpace($env:MSIX_PUBLISHER)) { "CN=Reapers Arsenal" } else { $env:MSIX_PUBLISHER.Trim() }
+          $publisherDisplay = if ([string]::IsNullOrWhiteSpace($env:MSIX_PUBLISHER_DISPLAY_NAME)) { "Reapers Arsenal" } else { $env:MSIX_PUBLISHER_DISPLAY_NAME.Trim() }
+
+          $stageDir = Join-Path $PWD "msix-stage"
+          $assetsDir = Join-Path $stageDir "Assets"
+          New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
+
+          Copy-Item "dist/reapers-helper-windows-amd64.exe" (Join-Path $stageDir "reapers-helper.exe")
+
+          Add-Type -AssemblyName System.Drawing
+          $srcImg = [System.Drawing.Image]::FromFile((Resolve-Path "build/appicon.png"))
+          try {
+            $targets = @{
+              "Square44x44Logo.png"   = 44
+              "Square150x150Logo.png" = 150
+              "StoreLogo.png"         = 50
+            }
+            foreach ($entry in $targets.GetEnumerator()) {
+              $size = $entry.Value
+              $bmp = New-Object System.Drawing.Bitmap($size, $size)
+              try {
+                $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+                try {
+                  $gfx.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                  $gfx.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+                  $gfx.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+                  $gfx.DrawImage($srcImg, 0, 0, $size, $size)
+                } finally {
+                  $gfx.Dispose()
+                }
+                $bmp.Save((Join-Path $assetsDir $entry.Key), [System.Drawing.Imaging.ImageFormat]::Png)
+              } finally {
+                $bmp.Dispose()
+              }
+            }
+          } finally {
+            $srcImg.Dispose()
+          }
+
+          $escapeXml = { param($s) [System.Security.SecurityElement]::Escape($s) }
+          $manifest = Get-Content -Raw "build/windows/msix/AppxManifest.xml.tmpl"
+          $manifest = $manifest.Replace("__IDENTITY_NAME__", (& $escapeXml $identityName))
+          $manifest = $manifest.Replace("__PUBLISHER__", (& $escapeXml $publisher))
+          $manifest = $manifest.Replace("__PUBLISHER_DISPLAY_NAME__", (& $escapeXml $publisherDisplay))
+          $manifest = $manifest.Replace("__VERSION__", (& $escapeXml $msixVersion))
+          Set-Content -Path (Join-Path $stageDir "AppxManifest.xml") -Value $manifest -Encoding UTF8
+
+          $makeappx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $makeappx) {
+            throw "makeappx.exe not found under Windows Kits"
+          }
+
+          $msixOut = "dist/reapers-helper-windows-amd64.msix"
+          & $makeappx.FullName pack /d $stageDir /p $msixOut /o
+          if ($LASTEXITCODE -ne 0) {
+            throw "makeappx pack failed with exit code $LASTEXITCODE"
+          }
+
+          $hash = (Get-FileHash -Path $msixOut -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  reapers-helper-windows-amd64.msix" | Set-Content -Path "$msixOut.sha256" -Encoding ASCII
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}
@@ -82,6 +224,10 @@ jobs:
     name: Publish GitHub Release
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -95,8 +241,17 @@ jobs:
           rm -rf download-tmp
           (
             cd release-assets
-            sha256sum reapers-helper-darwin-arm64 reapers-helper-linux-amd64 reapers-helper-windows-amd64.exe > SHA256SUMS.txt
+            sha256sum reapers-helper-darwin-arm64 reapers-helper-linux-amd64 reapers-helper-windows-amd64.exe reapers-helper-windows-amd64.msix > SHA256SUMS.txt
           )
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-assets/reapers-helper-darwin-arm64
+            release-assets/reapers-helper-linux-amd64
+            release-assets/reapers-helper-windows-amd64.exe
+            release-assets/reapers-helper-windows-amd64.msix
 
       - name: Create GitHub Release
         env:

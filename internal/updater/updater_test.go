@@ -57,6 +57,12 @@ func TestAssetName(t *testing.T) {
 	if got := AssetName("linux", "amd64"); got != "reapers-helper-linux-amd64" {
 		t.Fatalf("AssetName(linux, amd64) = %q", got)
 	}
+	if got := stagingPattern("windows"); got != "reapers-helper-update-*.exe" {
+		t.Fatalf("stagingPattern(windows) = %q, want non-hidden .exe pattern", got)
+	}
+	if got := stagingPattern("linux"); got != "reapers-helper-update-*.tmp" {
+		t.Fatalf("stagingPattern(linux) = %q, want non-hidden .tmp pattern", got)
+	}
 }
 
 func TestParseChecksum(t *testing.T) {
@@ -185,7 +191,7 @@ func TestRateLimit4HoursAndETag304(t *testing.T) {
 	}
 
 	u1 := newTestUpdater()
-	u1.CheckAndUpdate(context.Background())
+	u1.CheckForUpdate(context.Background())
 	if hits.Load() != 1 {
 		t.Fatalf("hits = %d, want 1", hits.Load())
 	}
@@ -196,14 +202,14 @@ func TestRateLimit4HoursAndETag304(t *testing.T) {
 	// Simulate app restart 2 hours later: check must be skipped by persisted state.
 	now = now.Add(2 * time.Hour)
 	u2 := newTestUpdater()
-	u2.CheckAndUpdate(context.Background())
+	u2.CheckForUpdate(context.Background())
 	if hits.Load() != 1 {
 		t.Fatalf("expected 2h restart check to be rate-limited; hits = %d", hits.Load())
 	}
 
 	// Advance past 4 hours total: conditional request runs and receives 304 Not Modified.
 	now = now.Add(2 * time.Hour)
-	u2.CheckAndUpdate(context.Background())
+	u2.CheckForUpdate(context.Background())
 	if hits.Load() != 2 {
 		t.Fatalf("expected check after 4h; hits = %d", hits.Load())
 	}
@@ -219,18 +225,21 @@ func TestSelfUpdateEndToEndAndChecksumMismatch(t *testing.T) {
 	goodHex := hex.EncodeToString(sum[:])
 
 	var serveBadHash atomic.Bool
+	var binaryDownloads atomic.Int32
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/frontier-reapers/reapers-helper/releases/latest":
 			_ = json.NewEncoder(w).Encode(githubRelease{
 				TagName: "v0.2.0",
+				HTMLURL: "https://github.com/frontier-reapers/reapers-helper/releases/tag/v0.2.0",
 				Assets: []githubAsset{
 					{Name: assetName, BrowserDownloadURL: srv.URL + "/download/" + assetName, Size: int64(len(newBinary))},
 					{Name: "SHA256SUMS.txt", BrowserDownloadURL: srv.URL + "/download/SHA256SUMS.txt"},
 				},
 			})
 		case "/download/" + assetName:
+			binaryDownloads.Add(1)
 			_, _ = w.Write(newBinary)
 		case "/download/SHA256SUMS.txt":
 			h := goodHex
@@ -257,7 +266,7 @@ func TestSelfUpdateEndToEndAndChecksumMismatch(t *testing.T) {
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	statePath := filepath.Join(dir, "updater-state.json")
 
-	// 1. Checksum mismatch must fail safely without altering the existing binary or leaving temp files.
+	// 1. CheckForUpdate must only notify ("available") without downloading or replacing.
 	serveBadHash.Store(true)
 	var relaunched atomic.Bool
 	var restarted atomic.Bool
@@ -282,10 +291,24 @@ func TestSelfUpdateEndToEndAndChecksumMismatch(t *testing.T) {
 			restarted.Store(true)
 		},
 	})
-	uBad.CheckAndUpdate(context.Background())
+	if err := uBad.ApplyUpdate(context.Background()); err == nil {
+		t.Fatalf("expected ApplyUpdate before CheckForUpdate to fail")
+	}
+	uBad.CheckForUpdate(context.Background())
 
+	if st := uBad.Status(); st.State != "available" || st.LatestVersion != "v0.2.0" || st.ReleaseURL != "https://github.com/frontier-reapers/reapers-helper/releases/tag/v0.2.0" {
+		t.Fatalf("expected available status without auto-download, got %+v", st)
+	}
+	if binaryDownloads.Load() != 0 {
+		t.Fatalf("CheckForUpdate downloaded binary %d times, want 0", binaryDownloads.Load())
+	}
+
+	// 2. Explicit ApplyUpdate with checksum mismatch must fail safely without altering the binary or leaving temp files.
+	if err := uBad.ApplyUpdate(context.Background()); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("expected checksum mismatch error from ApplyUpdate, got %v", err)
+	}
 	if st := uBad.Status(); st.State != "error" || !strings.Contains(st.Error, "checksum mismatch") {
-		t.Fatalf("expected checksum mismatch error, got %+v", st)
+		t.Fatalf("expected checksum mismatch status, got %+v", st)
 	}
 	if relaunched.Load() || restarted.Load() {
 		t.Fatalf("relaunch/restart must not run on checksum mismatch")
@@ -296,12 +319,12 @@ func TestSelfUpdateEndToEndAndChecksumMismatch(t *testing.T) {
 	}
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".reapers-helper-update-") {
+		if strings.Contains(e.Name(), "reapers-helper-update-") {
 			t.Fatalf("leftover staged temp file %q", e.Name())
 		}
 	}
 
-	// 2. Advance 4 hours and serve matching checksum: should replace executable and trigger relaunch + restart.
+	// 3. Advance 4 hours and serve matching checksum: CheckForUpdate notifies, ApplyUpdate replaces and relaunches.
 	serveBadHash.Store(false)
 	now = now.Add(4 * time.Hour)
 
@@ -333,7 +356,13 @@ func TestSelfUpdateEndToEndAndChecksumMismatch(t *testing.T) {
 			restarted.Store(true)
 		},
 	})
-	uGood.CheckAndUpdate(context.Background())
+	uGood.CheckForUpdate(context.Background())
+	if st := uGood.Status(); st.State != "available" || st.LatestVersion != "v0.2.0" {
+		t.Fatalf("expected available status before ApplyUpdate, got %+v", st)
+	}
+	if err := uGood.ApplyUpdate(context.Background()); err != nil {
+		t.Fatalf("ApplyUpdate failed: %v", err)
+	}
 
 	if !relaunched.Load() || !restarted.Load() {
 		t.Fatalf("expected relaunch (%v) and restart (%v)", relaunched.Load(), restarted.Load())
@@ -381,7 +410,7 @@ func TestDevBuildDoesNotCheckGitHub(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	u.Run(ctx)
-	u.CheckAndUpdate(ctx)
+	u.CheckForUpdate(ctx)
 
 	if hits.Load() != 0 {
 		t.Fatalf("dev build made %d network requests, want 0", hits.Load())
@@ -405,5 +434,69 @@ func TestMergeWaitPIDEnv(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("expected 1 %s entry, got %d (%v)", EnvWaitPID, count, merged)
+	}
+}
+
+func TestStoreManagedMSIXNotifiesAndBlocksSelfUpdate(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/frontier-reapers/reapers-helper/releases/latest" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(githubRelease{
+			TagName: "v0.3.0",
+			HTMLURL: "https://github.com/frontier-reapers/reapers-helper/releases/tag/v0.3.0",
+		})
+	}))
+	defer srv.Close()
+
+	storeManaged := true
+	u := New(Options{
+		Enabled:           true,
+		Repo:              "frontier-reapers/reapers-helper",
+		CurrentVersion:    "v0.2.0",
+		StoreManaged:      &storeManaged,
+		StoreProductID:    "9NBLGGH4NNS1",
+		CheckInterval:     4 * time.Hour,
+		StartupDelay:      -1,
+		RestartDelay:      -1,
+		StatePath:         filepath.Join(t.TempDir(), "updater-state.json"),
+		APIBaseURL:        srv.URL,
+		AllowLoopbackHTTP: true,
+		HTTPClient:        srv.Client(),
+	})
+
+	u.CheckForUpdate(context.Background())
+	st := u.Status()
+	if st.State != "available" || !st.StoreManaged || st.LatestVersion != "v0.3.0" {
+		t.Fatalf("unexpected store-managed status: %+v", st)
+	}
+	if st.StoreURL != "ms-windows-store://pdp/?productid=9NBLGGH4NNS1" {
+		t.Fatalf("StoreURL = %q, want pdp deep link", st.StoreURL)
+	}
+	if !strings.Contains(st.Message, "Microsoft Store") {
+		t.Fatalf("Message = %q, want Microsoft Store notice", st.Message)
+	}
+	if err := u.ApplyUpdate(context.Background()); err == nil || !strings.Contains(err.Error(), "Microsoft Store") {
+		t.Fatalf("expected ApplyUpdate to be blocked in store-managed mode, got %v", err)
+	}
+
+	// Fallback when StoreProductID is not configured yet.
+	uFallback := New(Options{
+		Enabled:           true,
+		Repo:              "frontier-reapers/reapers-helper",
+		CurrentVersion:    "v0.2.0",
+		StoreManaged:      &storeManaged,
+		CheckInterval:     4 * time.Hour,
+		StartupDelay:      -1,
+		RestartDelay:      -1,
+		StatePath:         filepath.Join(t.TempDir(), "updater-state-2.json"),
+		APIBaseURL:        srv.URL,
+		AllowLoopbackHTTP: true,
+		HTTPClient:        srv.Client(),
+	})
+	uFallback.CheckForUpdate(context.Background())
+	if got := uFallback.Status().StoreURL; got != "ms-windows-store://downloadsandupdates" {
+		t.Fatalf("fallback StoreURL = %q, want ms-windows-store://downloadsandupdates", got)
 	}
 }

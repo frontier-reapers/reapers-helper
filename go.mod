@@ -39,3 +39,8 @@ require (
 	golang.org/x/net v0.60.0 // indirect
 	golang.org/x/text v0.42.0 // indirect
 )
+
+// Reapers Helper does not use OS toast notifications. Replace Wails's transitive
+// go-toast dependency with a no-op stub so go-toast's PowerShell fallback
+// ("PowerShell -ExecutionPolicy Bypass -File *.ps1") is not linked into Windows binaries.
+replace git.sr.ht/~jackmordaunt/go-toast/v2 => ./third_party/go-toast-noop

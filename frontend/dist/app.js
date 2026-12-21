@@ -44,6 +44,7 @@
   const busyNoticeActions = new Set();
   let lastRenderedNoticeSig = "";
   let lastRenderedNoticeKey = "";
+  let dismissedUpdateVersion = "";
 
   function api() {
     return window.go && window.go.main && window.go.main.App;
@@ -460,6 +461,44 @@
     }
   }
 
+  async function handleApplyUpdate(btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const st = await api().ApplyUpdate();
+      dismissedUpdateVersion = "";
+      render(st);
+    } catch (err) {
+      logClientError("Update failed: " + err);
+      try {
+        render(await api().GetState());
+      } catch (_) {}
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function handleOpenUpdateRelease(btn) {
+    if (btn) btn.disabled = true;
+    try {
+      await api().OpenUpdateRelease();
+    } catch (err) {
+      logClientError("Failed to open release page: " + err);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function handleOpenUpdateStore(btn) {
+    if (btn) btn.disabled = true;
+    try {
+      await api().OpenUpdateStore();
+    } catch (err) {
+      logClientError("Failed to open Microsoft Store: " + err);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   async function handleRearmTelemetry(btn) {
     if (btn) btn.disabled = true;
     try {
@@ -700,14 +739,68 @@
       });
     }
 
+    if (upd.state === "available") {
+      const ver = upd.latestVersion || "new release";
+      if (dismissedUpdateVersion !== ver) {
+        if (upd.storeManaged) {
+          notices.push({
+            key: "update-available",
+            priority: 70,
+            kind: "info",
+            title: "A new version of Reapers Helper is available from the Microsoft Store.",
+            detail: upd.latestVersion ? `Version ${upd.latestVersion} is ready to install via the Microsoft Store.` : "",
+            actions: [
+              { label: "Update Now", primary: true, onClick: (btn) => handleOpenUpdateStore(btn) },
+              {
+                label: "Later",
+                onClick: () => {
+                  dismissedUpdateVersion = ver;
+                  renderNotices(latestState);
+                },
+              },
+            ],
+          });
+        } else {
+          const actions = [
+            { label: "Accept & Update", primary: true, onClick: (btn) => handleApplyUpdate(btn) },
+          ];
+          if (upd.releaseUrl) {
+            actions.push({ label: "Release Notes", onClick: (btn) => handleOpenUpdateRelease(btn) });
+          }
+          actions.push({
+            label: "Later",
+            onClick: () => {
+              dismissedUpdateVersion = ver;
+              renderNotices(latestState);
+            },
+          });
+          notices.push({
+            key: "update-available",
+            priority: 70,
+            kind: "info",
+            title: `Update available: ${ver}`,
+            detail: "Click Accept & Update to download, verify SHA-256, and restart Reapers Helper.",
+            actions,
+          });
+        }
+      }
+    }
+
     if (upd.state === "error") {
+      const actions = [];
+      if (upd.latestVersion) {
+        actions.push({ label: "Retry Update", primary: true, onClick: (btn) => handleApplyUpdate(btn) });
+      }
+      if (upd.releaseUrl) {
+        actions.push({ label: "Download Manually", onClick: (btn) => handleOpenUpdateRelease(btn) });
+      }
       notices.push({
         key: "update-error",
         priority: 60,
         kind: "warn",
-        title: upd.error ? `Auto-update error: ${upd.error}` : (upd.message || "Auto-update failed."),
+        title: upd.error ? `Update error: ${upd.error}` : (upd.message || "Update failed."),
         detail: "",
-        actions: [],
+        actions,
       });
     }
 

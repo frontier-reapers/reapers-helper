@@ -26,6 +26,7 @@ const (
 
 type githubRelease struct {
 	TagName    string        `json:"tag_name"`
+	HTMLURL    string        `json:"html_url"`
 	Draft      bool          `json:"draft"`
 	Prerelease bool          `json:"prerelease"`
 	Assets     []githubAsset `json:"assets"`

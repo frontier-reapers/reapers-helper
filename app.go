@@ -127,6 +127,7 @@ func NewApp(cfg config.Config) *App {
 		Enabled:        cfg.AutoUpdate,
 		Repo:           cfg.UpdateRepo,
 		CurrentVersion: version.Version,
+		StoreProductID: version.StoreProductID,
 		CheckInterval:  cfg.UpdateCheckInterval,
 	})
 	a := newAppWithDeps(cfg, oauthMgr, apiClient, ghostClient, proc, upd)
@@ -698,6 +699,65 @@ func (a *App) SyncNow() AppState {
 func (a *App) RearmSync() AppState {
 	a.sync.Rearm()
 	return a.GetState()
+}
+
+// ApplyUpdate downloads, SHA-256 verifies, installs, and relaunches a pending release
+// after explicit user confirmation in the UI.
+func (a *App) ApplyUpdate() (AppState, error) {
+	if a.updater == nil {
+		return a.GetState(), errors.New("updater is unavailable")
+	}
+	a.mu.Lock()
+	baseCtx := a.ctx
+	a.mu.Unlock()
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, 5*time.Minute)
+	defer cancel()
+
+	err := a.updater.ApplyUpdate(ctx)
+	a.emitState()
+	return a.GetState(), err
+}
+
+// OpenUpdateRelease opens the GitHub Releases page for the pending update in the default browser.
+func (a *App) OpenUpdateRelease() error {
+	if a.updater == nil {
+		return errors.New("updater is unavailable")
+	}
+	releaseURL := strings.TrimSpace(a.updater.Status().ReleaseURL)
+	if releaseURL == "" {
+		return errors.New("no release URL available")
+	}
+	return a.openExternalURL(releaseURL)
+}
+
+// OpenUpdateStore opens the Microsoft Store listing or updates page for MSIX-managed installs.
+func (a *App) OpenUpdateStore() error {
+	if a.updater == nil {
+		return errors.New("updater is unavailable")
+	}
+	storeURL := strings.TrimSpace(a.updater.Status().StoreURL)
+	if storeURL == "" {
+		return errors.New("no Microsoft Store URL available")
+	}
+	return a.openExternalURL(storeURL)
+}
+
+func (a *App) openExternalURL(rawURL string) error {
+	a.mu.Lock()
+	openFn := a.openURLFn
+	ctx := a.ctx
+	a.mu.Unlock()
+	if openFn != nil {
+		return openFn(rawURL)
+	}
+	if ctx == nil {
+		return errors.New("browser unavailable before application startup")
+	}
+	runtime.BrowserOpenURL(ctx, rawURL)
+	return nil
 }
 
 // ChooseGhostCLI opens a native cross-platform file picker to select the GhostProtocol executable.

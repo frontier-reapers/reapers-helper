@@ -20,6 +20,7 @@ import (
 	"github.com/frontier-reapers/reapers-helper/internal/keychain"
 	"github.com/frontier-reapers/reapers-helper/internal/oauth"
 	"github.com/frontier-reapers/reapers-helper/internal/tray"
+	"github.com/frontier-reapers/reapers-helper/internal/updater"
 )
 
 type stubProc bool
@@ -459,5 +460,34 @@ func TestTelemetryConsentRequiresMatchingConsentVersion(t *testing.T) {
 	}
 	if !hasCurrentTelemetryConsent(&arsenal.AccountCharacter{TelemetryConsentAt: &ts, TelemetryConsentVersion: "telemetry-v1"}) {
 		t.Fatal("matching telemetry-v1 consent version with timestamp should satisfy consent")
+	}
+}
+
+func TestAppApplyUpdateAndOpenRelease(t *testing.T) {
+	upd := updater.New(updater.Options{
+		Enabled:        true,
+		Repo:           "frontier-reapers/reapers-helper",
+		CurrentVersion: "v0.1.0",
+		StartupDelay:   -1,
+		RestartDelay:   -1,
+		StatePath:      filepath.Join(t.TempDir(), "updater-state.json"),
+	})
+	cfg := config.Config{Origin: "https://arsenal.reapers.win"}
+	oauthMgr := oauth.NewManager(oauth.Options{
+		Origin: cfg.Origin,
+		Store:  keychain.NewMemoryStore(),
+	})
+	ghostClient := ghost.NewClient(ghost.ResolvedCLI{}, "reapers-helper", "observe", stubRunner{})
+	app := newAppWithDeps(cfg, oauthMgr, arsenal.NewClient(cfg.Origin, oauthMgr, nil), ghostClient, stubProc(false), upd)
+
+	// Without a discovered update, both ApplyUpdate and OpenUpdateRelease must return clean errors.
+	if _, err := app.ApplyUpdate(); err == nil || !strings.Contains(err.Error(), "no update available") {
+		t.Fatalf("expected no update available error, got %v", err)
+	}
+	if err := app.OpenUpdateRelease(); err == nil || !strings.Contains(err.Error(), "no release URL") {
+		t.Fatalf("expected no release URL error, got %v", err)
+	}
+	if err := app.OpenUpdateStore(); err == nil || !strings.Contains(err.Error(), "no Microsoft Store URL") {
+		t.Fatalf("expected no Microsoft Store URL error, got %v", err)
 	}
 }

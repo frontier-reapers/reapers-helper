@@ -64,7 +64,7 @@ build version='dev':
 [windows]
 build version='dev':
     New-Item -ItemType Directory -Force -Path dist | Out-Null
-    go build -tags "desktop,production" -ldflags "-s -w -H windowsgui -X {{version_pkg}}={{version}}" -o dist/reapers-helper.exe .
+    go build -tags "desktop,production" -ldflags "-H windowsgui -X {{version_pkg}}={{version}}" -o dist/reapers-helper.exe .
 
 # Build the desktop app via the Wails CLI
 build-wails version='dev':

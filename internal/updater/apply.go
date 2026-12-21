@@ -31,12 +31,20 @@ func resolveExecutablePath(override string) (string, error) {
 	return filepath.Abs(exe)
 }
 
+func stagingPattern(goos string) string {
+	if goos == "windows" {
+		return "reapers-helper-update-*.exe"
+	}
+	return "reapers-helper-update-*.tmp"
+}
+
 func downloadAndVerify(
 	ctx context.Context,
 	client *http.Client,
 	downloadURL string,
 	expectedSHA256 string,
 	destDir string,
+	goos string,
 	currentVersion string,
 	allowLoopbackHTTP bool,
 ) (string, error) {
@@ -64,7 +72,7 @@ func downloadAndVerify(
 		return "", fmt.Errorf("asset download returned %s", resp.Status)
 	}
 
-	tmp, err := os.CreateTemp(destDir, ".reapers-helper-update-*.tmp")
+	tmp, err := os.CreateTemp(destDir, stagingPattern(goos))
 	if err != nil {
 		return "", fmt.Errorf("create staging file in %q: %w", destDir, err)
 	}

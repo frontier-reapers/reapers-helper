@@ -24,15 +24,27 @@ const (
 	defaultRestartDelay = 300 * time.Millisecond
 )
 
-// Status describes the current auto-update state exposed to the UI.
+// Status describes the current update check and installation state exposed to the UI.
 type Status struct {
 	State          string `json:"state"`
 	CurrentVersion string `json:"currentVersion"`
 	LatestVersion  string `json:"latestVersion,omitempty"`
+	ReleaseURL     string `json:"releaseUrl,omitempty"`
+	StoreManaged   bool   `json:"storeManaged,omitempty"`
+	StoreURL       string `json:"storeUrl,omitempty"`
 	LastCheckAt    string `json:"lastCheckAt,omitempty"`
 	NextCheckAt    string `json:"nextCheckAt,omitempty"`
 	Message        string `json:"message,omitempty"`
 	Error          string `json:"error,omitempty"`
+}
+
+type pendingUpdate struct {
+	tagName       string
+	releaseURL    string
+	assetName     string
+	assetURL      string
+	checksumURL   string
+	allowBareHash bool
 }
 
 // Options configures an Updater.
@@ -40,6 +52,8 @@ type Options struct {
 	Enabled           bool
 	Repo              string
 	CurrentVersion    string
+	StoreManaged      *bool
+	StoreProductID    string
 	CheckInterval     time.Duration
 	StartupDelay      time.Duration
 	RestartDelay      time.Duration
@@ -58,17 +72,20 @@ type Options struct {
 	RelaunchFn        func(exePath string, args []string, waitPID int) error
 }
 
-// Updater checks GitHub Releases at most once per CheckInterval (default 4h),
-// downloads and SHA-256 verifies newer binaries, replaces the executable, and relaunches.
+// Updater checks GitHub Releases at most once per CheckInterval (default 4h) and
+// notifies the UI when a newer release is available. Downloading, SHA-256 verification,
+// binary replacement, and relaunching only occur when ApplyUpdate is explicitly invoked.
 type Updater struct {
-	opts       Options
-	client     *http.Client
-	now        func() time.Time
-	replaceFn  func(targetPath, stagedPath string) (string, error)
-	relaunchFn func(exePath string, args []string, waitPID int) error
+	opts         Options
+	client       *http.Client
+	now          func() time.Time
+	storeManaged bool
+	replaceFn    func(targetPath, stagedPath string) (string, error)
+	relaunchFn   func(exePath string, args []string, waitPID int) error
 
 	mu        sync.Mutex
 	inFlight  bool
+	pending   *pendingUpdate
 	status    Status
 	onStatus  func(Status)
 	onRestart func()
@@ -142,27 +159,37 @@ func New(opts Options) *Updater {
 		opts.RelaunchFn = relaunchExecutable
 	}
 
+	storeManaged := isPackagedMSIX()
+	if opts.StoreManaged != nil {
+		storeManaged = *opts.StoreManaged
+	}
+
 	initialState := "idle"
-	initialMsg := "Automatic updates enabled"
+	initialMsg := "Update checks enabled"
+	if storeManaged {
+		initialMsg = "Updates are managed by the Microsoft Store"
+	}
 	if !opts.Enabled {
 		initialState = "disabled"
-		initialMsg = "Automatic updates disabled"
+		initialMsg = "Update checks disabled"
 	} else if _, err := ParseSemver(opts.CurrentVersion); err != nil {
 		initialState = "disabled"
-		initialMsg = "Automatic updates disabled for development build"
+		initialMsg = "Update checks disabled for development build"
 	}
 
 	return &Updater{
-		opts:       opts,
-		client:     newSafeHTTPClient(opts.HTTPClient, opts.AllowLoopbackHTTP),
-		now:        opts.Now,
-		replaceFn:  opts.ReplaceFn,
-		relaunchFn: opts.RelaunchFn,
-		onStatus:   opts.OnStatus,
-		onRestart:  opts.OnRestart,
+		opts:         opts,
+		client:       newSafeHTTPClient(opts.HTTPClient, opts.AllowLoopbackHTTP),
+		now:          opts.Now,
+		storeManaged: storeManaged,
+		replaceFn:    opts.ReplaceFn,
+		relaunchFn:   opts.RelaunchFn,
+		onStatus:     opts.OnStatus,
+		onRestart:    opts.OnRestart,
 		status: Status{
 			State:          initialState,
 			CurrentVersion: opts.CurrentVersion,
+			StoreManaged:   storeManaged,
 			Message:        initialMsg,
 		},
 	}
@@ -235,7 +262,7 @@ func (u *Updater) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			u.CheckAndUpdate(ctx)
+			u.CheckForUpdate(ctx)
 			timer.Reset(u.opts.CheckInterval)
 		}
 	}
@@ -249,10 +276,29 @@ func (u *Updater) isActive() bool {
 	return err == nil
 }
 
-// CheckAndUpdate runs at most one GitHub Releases check per CheckInterval.
-// If a newer stable release exists with a matching SHA-256 verified binary,
-// it atomically stages and replaces the running binary and triggers a relaunch.
-func (u *Updater) CheckAndUpdate(ctx context.Context) {
+func (u *Updater) storeURL() string {
+	id := strings.TrimSpace(u.opts.StoreProductID)
+	if id != "" {
+		return "ms-windows-store://pdp/?productid=" + id
+	}
+	return "ms-windows-store://downloadsandupdates"
+}
+
+func (u *Updater) releasePageURL(rel githubRelease) string {
+	candidate := strings.TrimSpace(rel.HTMLURL)
+	if candidate != "" && validateURL(candidate, u.opts.AllowLoopbackHTTP) == nil {
+		return candidate
+	}
+	if strings.TrimSpace(u.opts.Repo) != "" && strings.TrimSpace(rel.TagName) != "" {
+		return fmt.Sprintf("https://github.com/%s/releases/tag/%s", u.opts.Repo, rel.TagName)
+	}
+	return ""
+}
+
+// CheckForUpdate runs at most one GitHub Releases check per CheckInterval.
+// When a newer stable release is found, it records the pending release metadata
+// and sets Status.State to "available" without downloading or modifying any binary.
+func (u *Updater) CheckForUpdate(ctx context.Context) {
 	if !u.isActive() {
 		return
 	}
@@ -337,6 +383,10 @@ func (u *Updater) CheckAndUpdate(ctx context.Context) {
 	}
 
 	if !newer {
+		u.mu.Lock()
+		u.pending = nil
+		u.mu.Unlock()
+
 		st.ETag = res.etag
 		st.LastCheckedVersion = u.opts.CurrentVersion
 		st.LastKnownVersion = res.release.TagName
@@ -346,7 +396,33 @@ func (u *Updater) CheckAndUpdate(ctx context.Context) {
 		u.setStatus(func(s *Status) {
 			s.State = "up_to_date"
 			s.LatestVersion = res.release.TagName
+			s.ReleaseURL = ""
 			s.Message = "Up to date"
+			s.Error = ""
+		})
+		return
+	}
+
+	releaseURL := u.releasePageURL(res.release)
+
+	// MSIX / Microsoft Store installs must never download or replace executables outside
+	// the Store; instead, notify the user and deep-link to the Microsoft Store.
+	if u.storeManaged {
+		u.mu.Lock()
+		u.pending = nil
+		u.mu.Unlock()
+
+		st.LastKnownVersion = res.release.TagName
+		if err := saveState(u.opts.StatePath, st); err != nil {
+			log.Printf("WARN updater save state: %v", err)
+		}
+		u.setStatus(func(s *Status) {
+			s.State = "available"
+			s.LatestVersion = res.release.TagName
+			s.ReleaseURL = releaseURL
+			s.StoreManaged = true
+			s.StoreURL = u.storeURL()
+			s.Message = fmt.Sprintf("A new version of Reapers Helper (%s) is available from the Microsoft Store.", res.release.TagName)
 			s.Error = ""
 		})
 		return
@@ -367,36 +443,112 @@ func (u *Updater) CheckAndUpdate(ctx context.Context) {
 	}
 
 	if binaryAsset == nil {
+		u.mu.Lock()
+		u.pending = nil
+		u.mu.Unlock()
 		errMsg := fmt.Sprintf("release %s does not contain asset %s", res.release.TagName, assetName)
 		log.Printf("WARN updater: %s", errMsg)
 		u.setStatus(func(s *Status) {
 			s.State = "error"
 			s.LatestVersion = res.release.TagName
+			s.ReleaseURL = releaseURL
 			s.Message = "Update asset unavailable for this platform"
 			s.Error = errMsg
 		})
 		return
 	}
 
-	var expectedSHA string
-	var shaErr error
+	var checksumURL string
+	var allowBare bool
 	switch {
 	case perAssetSHA != nil:
-		expectedSHA, shaErr = fetchChecksum(ctx, u.client, perAssetSHA.BrowserDownloadURL, assetName, true, u.opts.CurrentVersion, u.opts.AllowLoopbackHTTP)
+		checksumURL = perAssetSHA.BrowserDownloadURL
+		allowBare = true
 	case sumsAsset != nil:
-		expectedSHA, shaErr = fetchChecksum(ctx, u.client, sumsAsset.BrowserDownloadURL, assetName, false, u.opts.CurrentVersion, u.opts.AllowLoopbackHTTP)
+		checksumURL = sumsAsset.BrowserDownloadURL
+		allowBare = false
 	default:
-		shaErr = fmt.Errorf("release %s has no SHA-256 checksum asset", res.release.TagName)
-	}
-	if shaErr != nil {
-		log.Printf("WARN updater checksum %s: %v", res.release.TagName, shaErr)
+		u.mu.Lock()
+		u.pending = nil
+		u.mu.Unlock()
+		errMsg := fmt.Sprintf("release %s has no SHA-256 checksum asset", res.release.TagName)
+		log.Printf("WARN updater checksum %s: %s", res.release.TagName, errMsg)
 		u.setStatus(func(s *Status) {
 			s.State = "error"
 			s.LatestVersion = res.release.TagName
+			s.ReleaseURL = releaseURL
+			s.Message = "Update checksum verification failed"
+			s.Error = errMsg
+		})
+		return
+	}
+
+	u.mu.Lock()
+	u.pending = &pendingUpdate{
+		tagName:       res.release.TagName,
+		releaseURL:    releaseURL,
+		assetName:     assetName,
+		assetURL:      binaryAsset.BrowserDownloadURL,
+		checksumURL:   checksumURL,
+		allowBareHash: allowBare,
+	}
+	u.mu.Unlock()
+
+	st.LastKnownVersion = res.release.TagName
+	if err := saveState(u.opts.StatePath, st); err != nil {
+		log.Printf("WARN updater save state: %v", err)
+	}
+
+	u.setStatus(func(s *Status) {
+		s.State = "available"
+		s.LatestVersion = res.release.TagName
+		s.ReleaseURL = releaseURL
+		s.Message = fmt.Sprintf("Update %s available", res.release.TagName)
+		s.Error = ""
+	})
+}
+
+// ApplyUpdate downloads, SHA-256 verifies, stages, replaces the running executable,
+// and relaunches using the pending update discovered by CheckForUpdate.
+// It must only be invoked in response to explicit user confirmation.
+func (u *Updater) ApplyUpdate(ctx context.Context) error {
+	if !u.isActive() {
+		return errors.New("updates are disabled for this build")
+	}
+	if u.storeManaged {
+		return errors.New("updates are managed by the Microsoft Store")
+	}
+
+	u.mu.Lock()
+	if u.inFlight {
+		u.mu.Unlock()
+		return errors.New("an update operation is already in progress")
+	}
+	if u.pending == nil {
+		u.mu.Unlock()
+		return errors.New("no update available to install")
+	}
+	p := *u.pending
+	u.inFlight = true
+	u.mu.Unlock()
+
+	defer func() {
+		u.mu.Lock()
+		u.inFlight = false
+		u.mu.Unlock()
+	}()
+
+	expectedSHA, shaErr := fetchChecksum(ctx, u.client, p.checksumURL, p.assetName, p.allowBareHash, u.opts.CurrentVersion, u.opts.AllowLoopbackHTTP)
+	if shaErr != nil {
+		log.Printf("WARN updater checksum %s: %v", p.tagName, shaErr)
+		u.setStatus(func(s *Status) {
+			s.State = "error"
+			s.LatestVersion = p.tagName
+			s.ReleaseURL = p.releaseURL
 			s.Message = "Update checksum verification failed"
 			s.Error = shaErr.Error()
 		})
-		return
+		return shaErr
 	}
 
 	realExePath, err := resolveExecutablePath(u.opts.ExePath)
@@ -404,44 +556,49 @@ func (u *Updater) CheckAndUpdate(ctx context.Context) {
 		log.Printf("ERROR updater resolve executable: %v", err)
 		u.setStatus(func(s *Status) {
 			s.State = "error"
-			s.LatestVersion = res.release.TagName
+			s.LatestVersion = p.tagName
+			s.ReleaseURL = p.releaseURL
 			s.Message = "Unable to locate running binary"
 			s.Error = err.Error()
 		})
-		return
+		return err
 	}
 
 	u.setStatus(func(s *Status) {
 		s.State = "downloading"
-		s.LatestVersion = res.release.TagName
-		s.Message = fmt.Sprintf("Downloading update %s…", res.release.TagName)
+		s.LatestVersion = p.tagName
+		s.ReleaseURL = p.releaseURL
+		s.Message = fmt.Sprintf("Downloading update %s…", p.tagName)
 		s.Error = ""
 	})
 
 	stagedPath, err := downloadAndVerify(
 		ctx,
 		u.client,
-		binaryAsset.BrowserDownloadURL,
+		p.assetURL,
 		expectedSHA,
 		filepath.Dir(realExePath),
+		u.opts.GOOS,
 		u.opts.CurrentVersion,
 		u.opts.AllowLoopbackHTTP,
 	)
 	if err != nil {
-		log.Printf("ERROR updater download %s: %v", res.release.TagName, err)
+		log.Printf("ERROR updater download %s: %v", p.tagName, err)
 		u.setStatus(func(s *Status) {
 			s.State = "error"
-			s.LatestVersion = res.release.TagName
+			s.LatestVersion = p.tagName
+			s.ReleaseURL = p.releaseURL
 			s.Message = "Update download failed"
 			s.Error = err.Error()
 		})
-		return
+		return err
 	}
 
 	u.setStatus(func(s *Status) {
 		s.State = "applying"
-		s.LatestVersion = res.release.TagName
-		s.Message = fmt.Sprintf("Installing update %s…", res.release.TagName)
+		s.LatestVersion = p.tagName
+		s.ReleaseURL = p.releaseURL
+		s.Message = fmt.Sprintf("Installing update %s…", p.tagName)
 		s.Error = ""
 	})
 
@@ -450,24 +607,31 @@ func (u *Updater) CheckAndUpdate(ctx context.Context) {
 		log.Printf("ERROR updater replace executable: %v", err)
 		u.setStatus(func(s *Status) {
 			s.State = "error"
-			s.LatestVersion = res.release.TagName
+			s.LatestVersion = p.tagName
+			s.ReleaseURL = p.releaseURL
 			s.Message = "Failed to replace binary"
 			s.Error = err.Error()
 		})
-		return
+		return err
 	}
 
+	u.mu.Lock()
+	u.pending = nil
+	u.mu.Unlock()
+
+	st := loadState(u.opts.StatePath)
 	st.ETag = ""
-	st.LastCheckedVersion = res.release.TagName
-	st.LastKnownVersion = res.release.TagName
+	st.LastCheckedVersion = p.tagName
+	st.LastKnownVersion = p.tagName
 	if err := saveState(u.opts.StatePath, st); err != nil {
 		log.Printf("WARN updater save state after apply: %v", err)
 	}
 
 	u.setStatus(func(s *Status) {
 		s.State = "restarting"
-		s.LatestVersion = res.release.TagName
-		s.Message = fmt.Sprintf("Updated to %s — restarting…", res.release.TagName)
+		s.LatestVersion = p.tagName
+		s.ReleaseURL = p.releaseURL
+		s.Message = fmt.Sprintf("Updated to %s — restarting…", p.tagName)
 		s.Error = ""
 	})
 
@@ -479,7 +643,7 @@ func (u *Updater) CheckAndUpdate(ctx context.Context) {
 		select {
 		case <-time.After(u.opts.RestartDelay):
 		case <-ctx.Done():
-			return
+			return ctx.Err()
 		}
 	}
 
@@ -491,16 +655,18 @@ func (u *Updater) CheckAndUpdate(ctx context.Context) {
 		log.Printf("ERROR updater relaunch: %v", err)
 		u.setStatus(func(s *Status) {
 			s.State = "updated"
-			s.LatestVersion = res.release.TagName
-			s.Message = fmt.Sprintf("Updated to %s — please restart Reapers Helper.", res.release.TagName)
+			s.LatestVersion = p.tagName
+			s.ReleaseURL = p.releaseURL
+			s.Message = fmt.Sprintf("Updated to %s — please restart Reapers Helper.", p.tagName)
 			s.Error = err.Error()
 		})
-		return
+		return err
 	}
 
 	if restartCB != nil {
 		restartCB()
 	}
+	return nil
 }
 
 func mergeWaitPIDEnv(env []string, waitPID int) []string {
