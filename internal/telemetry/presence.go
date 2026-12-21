@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"errors"
 	"log"
 	"sort"
 	"strings"
@@ -123,6 +124,7 @@ type PresenceReporter struct {
 	authenticated      bool
 	eligible           bool
 	consented          bool
+	accessDenied       bool
 	paused             bool
 	pausedUntil        time.Time
 	pauseAcked         bool
@@ -193,22 +195,38 @@ func NewPresenceReporter(opts PresenceOptions) *PresenceReporter {
 // SetAccount updates authentication, eligibility, and server-recorded consent state.
 func (p *PresenceReporter) SetAccount(auth, eligible, consented bool) {
 	p.mu.Lock()
+	wasDenied := p.accessDenied
 	p.authenticated = auth
 	p.eligible = eligible
 	p.consented = consented
 	if !auth {
+		p.accessDenied = false
 		p.lastReportedState = ""
 		p.lastReportedSysID = ""
+		p.lastHeartbeat = time.Time{}
 		p.pauseAcked = false
 		p.proximity = nil
+		p.cachedShips = nil
+		p.cachedShipsChar = ""
+		p.lastShipsRead = time.Time{}
 		p.lastError = ""
+	} else if wasDenied && eligible && consented {
+		p.accessDenied = false
+		p.lastError = ""
+		p.breaker.RecordSuccess()
 	}
 	st := p.buildStatusLocked(p.now())
 	p.mu.Unlock()
 	p.emit(st)
-	if auth {
+	if auth && !p.isAccessDenied() {
 		p.Trigger()
 	}
+}
+
+func (p *PresenceReporter) isAccessDenied() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.accessDenied
 }
 
 // Trigger wakes the reporter loop to evaluate system changes immediately.
@@ -363,6 +381,7 @@ func (p *PresenceReporter) Step(ctx context.Context) {
 	auth := p.authenticated
 	eligible := p.eligible
 	consented := p.consented
+	denied := p.accessDenied
 	paused := p.paused
 	pauseAcked := p.pauseAcked
 	pausedUntil := p.pausedUntil
@@ -372,7 +391,7 @@ func (p *PresenceReporter) Step(ctx context.Context) {
 	lastHB := p.lastHeartbeat
 	p.mu.Unlock()
 
-	if !auth || !hasScopes || !eligible || !consented {
+	if !auth || !hasScopes || !eligible || !consented || denied {
 		p.emit(p.Status())
 		return
 	}
@@ -452,7 +471,7 @@ func (p *PresenceReporter) sendTransition(ctx context.Context, req arsenal.Prese
 	}
 	now := p.now()
 	p.mu.Lock()
-	canSend := p.authenticated && p.eligible && p.consented && p.hasScopes()
+	canSend := p.authenticated && p.eligible && p.consented && !p.accessDenied && p.hasScopes()
 	p.mu.Unlock()
 	if !canSend {
 		return
@@ -480,6 +499,10 @@ func (p *PresenceReporter) sendTransition(ctx context.Context, req arsenal.Prese
 }
 
 func (p *PresenceReporter) recordFailure(err error, now time.Time) {
+	if arsenal.IsCharacterAccessDenied(err) {
+		p.recordAccessDenied(err, now)
+		return
+	}
 	log.Printf("WARN telemetry presence update failed: %v", err)
 	p.breaker.RecordFailure(err, now)
 	p.mu.Lock()
@@ -494,6 +517,39 @@ func (p *PresenceReporter) recordFailure(err error, now time.Time) {
 			Summary:   err.Error(),
 		})
 	}
+}
+
+func (p *PresenceReporter) recordAccessDenied(err error, now time.Time) {
+	var apiErr *arsenal.APIError
+	code := "access_denied"
+	if errors.As(err, &apiErr) && strings.TrimSpace(apiErr.Code) != "" {
+		code = strings.ToLower(strings.TrimSpace(apiErr.Code))
+	}
+	// Log only the normalized server error code — never tokens, character names, or raw bodies.
+	log.Printf("WARN telemetry presence access denied (%s)", code)
+
+	p.mu.Lock()
+	p.accessDenied = true
+	p.lastReportedState = ""
+	p.lastReportedSysID = ""
+	p.lastHeartbeat = time.Time{}
+	p.proximity = nil
+	p.cachedShips = nil
+	p.cachedShipsChar = ""
+	p.lastShipsRead = time.Time{}
+	switch code {
+	case "telemetry_consent_required":
+		p.consented = false
+		p.lastError = "Telemetry consent required — re-enable status reporting to continue"
+	case "telemetry_not_eligible":
+		p.eligible = false
+		p.lastError = "Character is not eligible for status reporting — reconnect in Reapers Arsenal"
+	default:
+		p.lastError = "Character access denied — reconnect your Reapers Arsenal account to resume status reporting"
+	}
+	st := p.buildStatusLocked(now)
+	p.mu.Unlock()
+	p.emit(st)
 }
 
 func (p *PresenceReporter) loadShipsIfDue(ctx context.Context, charName string, now time.Time) []ghost.VisibleShip {

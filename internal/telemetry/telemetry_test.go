@@ -676,3 +676,108 @@ func TestPresenceReporterMissingClientClearsShipsWithoutErrorFlood(t *testing.T)
 		t.Fatalf("expected unclassified exit to stage list_ships_failed, got %+v", pending)
 	}
 }
+
+func TestPresenceReporterHandlesRevokedCharacterAccessAndRecoversAfterReauth(t *testing.T) {
+	// Verify structured denial classification distinguishes revocation from refreshable 401 and transient errors.
+	if !arsenal.IsCharacterAccessDenied(&arsenal.APIError{StatusCode: 403, Code: "CHARACTER_REQUIRED"}) {
+		t.Fatal("expected 403 CHARACTER_REQUIRED to be classified as character access denied")
+	}
+	if !arsenal.IsCharacterAccessDenied(&arsenal.APIError{StatusCode: 403, Code: "telemetry_not_eligible"}) {
+		t.Fatal("expected 403 telemetry_not_eligible to be classified as character access denied")
+	}
+	if !arsenal.IsCharacterAccessDenied(&arsenal.APIError{StatusCode: 401, Code: "invalid_grant"}) {
+		t.Fatal("expected 401 invalid_grant to be classified as character access denied")
+	}
+	if arsenal.IsCharacterAccessDenied(&arsenal.APIError{StatusCode: 401, Code: "unauthorized"}) {
+		t.Fatal("plain 401 unauthorized must remain refreshable expiry, not terminal denial")
+	}
+	if arsenal.IsCharacterAccessDenied(&arsenal.APIError{StatusCode: 503, Code: "unavailable"}) {
+		t.Fatal("503 unavailable must not be classified as character access denied")
+	}
+
+	now := time.Date(2026, 12, 21, 13, 0, 0, 0, time.UTC)
+	snap := LocalSnapshot{
+		ClientRunning:     true,
+		SameLocationCLI:   true,
+		SelectedCharacter: "PilotAlpha",
+		SelectedPaired:    true,
+		CurrentSystemID:   "3001",
+		CurrentSystemName: "SYS-A",
+	}
+	target := &fakeTarget{
+		proximity: []arsenal.ProximityPilot{{CharacterID: "c2", CharacterName: "Zulu", SolarSystemID: "3001"}},
+	}
+	errRep := NewErrorReporter(ErrorReporterOptions{
+		Sink:   &fakeErrorSink{},
+		Scopes: fakeScopes{allow: map[string]bool{"telemetry:write": true}},
+		Now:    func() time.Time { return now },
+	})
+	errRep.SetAuthenticated(true)
+
+	rep := NewPresenceReporter(PresenceOptions{
+		Target:        target,
+		Scopes:        fakeScopes{allow: map[string]bool{"telemetry:write": true, "proximity:read": true}},
+		Errors:        errRep,
+		Snapshot:      func() LocalSnapshot { return snap },
+		HelperVersion: "1.0.0",
+		Now:           func() time.Time { return now },
+	})
+	rep.SetAccount(true, true, true)
+
+	// 1. Online with proximity.
+	rep.Step(context.Background())
+	if st := rep.Status(); st.State != "online" || len(st.Proximity) != 1 {
+		t.Fatalf("expected online with proximity, got %+v", st)
+	}
+
+	// 2. Refreshable 401 expiry behaves as a transient failure (does not fail-closed permanently).
+	now = now.Add(6 * time.Minute)
+	target.err = &arsenal.APIError{StatusCode: 401, Code: "unauthorized"}
+	rep.Step(context.Background())
+	if st := rep.Status(); st.ConsecutiveFailures != 1 {
+		t.Fatalf("expected refreshable 401 to record transient failure, got %+v", st)
+	}
+	// Token refreshes and next step recovers automatically.
+	now = now.Add(1 * time.Minute)
+	target.err = nil
+	rep.Step(context.Background())
+	if st := rep.Status(); st.State != "online" || st.ConsecutiveFailures != 0 {
+		t.Fatalf("expected recovery after token refresh, got %+v", st)
+	}
+
+	// 3. Authoritative character access denial fails closed, drops stale proximity, and stops hammering retries.
+	now = now.Add(6 * time.Minute)
+	target.err = &arsenal.APIError{
+		StatusCode: 403,
+		Code:       "CHARACTER_REQUIRED",
+		Raw:        `{"error":"CHARACTER_REQUIRED","character":"PilotAlpha","token":"secret-tok"}`,
+	}
+	rep.Step(context.Background())
+	callsAfterDenial := len(target.presenceCalls)
+	st := rep.Status()
+	if st.State != "offline" || len(st.Proximity) != 0 {
+		t.Fatalf("expected fail-closed offline with dropped proximity, got %+v", st)
+	}
+	if strings.Contains(st.LastError, "PilotAlpha") || strings.Contains(st.LastError, "secret-tok") {
+		t.Fatalf("LastError leaked sensitive data: %q", st.LastError)
+	}
+	if !strings.Contains(strings.ToLower(st.LastError), "reconnect") {
+		t.Fatalf("expected actionable reconnect guidance in LastError, got %q", st.LastError)
+	}
+
+	// Subsequent ticks must not hammer ReportPresence while denied.
+	now = now.Add(10 * time.Minute)
+	rep.Step(context.Background())
+	if len(target.presenceCalls) != callsAfterDenial {
+		t.Fatalf("expected no further ReportPresence calls while access denied: %d -> %d", callsAfterDenial, len(target.presenceCalls))
+	}
+
+	// 4. Restored authorization + consent via SetAccount resumes presence cleanly.
+	target.err = nil
+	rep.SetAccount(true, true, true)
+	now = now.Add(1 * time.Minute)
+	rep.Step(context.Background())
+	if st := rep.Status(); st.State != "online" || len(st.Proximity) != 1 || st.LastError != "" {
+		t.Fatalf("expected clean recovery after reauthorization, got %+v", st)
+	}
+}

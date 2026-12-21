@@ -73,6 +73,36 @@ func IsUnauthorized(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized
 }
 
+// IsCharacterAccessDenied reports whether err is an authoritative server denial
+// of character or telemetry access (distinct from a refreshable 401 expiry or
+// transient server/network error).
+func IsCharacterAccessDenied(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	code := strings.ToLower(strings.TrimSpace(apiErr.Code))
+	switch apiErr.StatusCode {
+	case http.StatusForbidden:
+		switch code {
+		case "character_required",
+			"telemetry_not_eligible",
+			"telemetry_consent_required",
+			"insufficient_scope",
+			"character_unauthorized",
+			"character_revoked",
+			"access_denied":
+			return true
+		}
+	case http.StatusUnauthorized:
+		switch code {
+		case "invalid_grant", "token_revoked", "grant_revoked", "character_revoked":
+			return true
+		}
+	}
+	return false
+}
+
 // IsWorldChanged reports whether the error is a 409 world_changed conflict.
 func IsWorldChanged(err error) bool {
 	var apiErr *APIError
