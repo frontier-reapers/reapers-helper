@@ -83,6 +83,29 @@ body {
   padding: 1px 5px;
   border: 1px solid var(--border);
   background: var(--surface-alt);
+  color: var(--muted);
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.version-pill:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--ivory);
+}
+
+.version-pill:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.version-pill:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.version-pill.is-checking {
+  cursor: wait;
+  border-color: var(--accent);
 }
 
 .brand span {

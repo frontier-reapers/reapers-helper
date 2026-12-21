@@ -152,8 +152,8 @@ jobs:
           $ver = ($env:RELEASE_TAG -replace '^v', '') -replace '-.*$', ''
           $msixVersion = "$ver.0"
           $identityName = if ([string]::IsNullOrWhiteSpace($env:MSIX_IDENTITY_NAME)) { "FrontierReapers.ReapersHelper" } else { $env:MSIX_IDENTITY_NAME.Trim() }
-          $publisher = if ([string]::IsNullOrWhiteSpace($env:MSIX_PUBLISHER)) { "CN=Reapers Arsenal" } else { $env:MSIX_PUBLISHER.Trim() }
-          $publisherDisplay = if ([string]::IsNullOrWhiteSpace($env:MSIX_PUBLISHER_DISPLAY_NAME)) { "Reapers Arsenal" } else { $env:MSIX_PUBLISHER_DISPLAY_NAME.Trim() }
+          $publisher = if ([string]::IsNullOrWhiteSpace($env:MSIX_PUBLISHER)) { "CN=Richard Slater" } else { $env:MSIX_PUBLISHER.Trim() }
+          $publisherDisplay = if ([string]::IsNullOrWhiteSpace($env:MSIX_PUBLISHER_DISPLAY_NAME)) { "Richard Slater" } else { $env:MSIX_PUBLISHER_DISPLAY_NAME.Trim() }
 
           $stageDir = Join-Path $PWD "msix-stage"
           $assetsDir = Join-Path $stageDir "Assets"

@@ -20,8 +20,9 @@ import (
 const EnvWaitPID = "REAPERS_HELPER_WAIT_PID"
 
 const (
-	defaultStartupDelay = 3 * time.Second
-	defaultRestartDelay = 300 * time.Millisecond
+	defaultStartupDelay        = 3 * time.Second
+	defaultRestartDelay        = 300 * time.Millisecond
+	defaultManualCheckDebounce = 5 * time.Second
 )
 
 // Status describes the current update check and installation state exposed to the UI.
@@ -54,8 +55,9 @@ type Options struct {
 	CurrentVersion    string
 	StoreManaged      *bool
 	StoreProductID    string
-	CheckInterval     time.Duration
-	StartupDelay      time.Duration
+	CheckInterval       time.Duration
+	ManualCheckDebounce time.Duration
+	StartupDelay        time.Duration
 	RestartDelay      time.Duration
 	StatePath         string
 	APIBaseURL        string
@@ -76,19 +78,21 @@ type Options struct {
 // notifies the UI when a newer release is available. Downloading, SHA-256 verification,
 // binary replacement, and relaunching only occur when ApplyUpdate is explicitly invoked.
 type Updater struct {
-	opts         Options
-	client       *http.Client
-	now          func() time.Time
-	storeManaged bool
-	replaceFn    func(targetPath, stagedPath string) (string, error)
-	relaunchFn   func(exePath string, args []string, waitPID int) error
+	opts           Options
+	client         *http.Client
+	now            func() time.Time
+	manualDebounce time.Duration
+	storeManaged   bool
+	replaceFn      func(targetPath, stagedPath string) (string, error)
+	relaunchFn     func(exePath string, args []string, waitPID int) error
 
-	mu        sync.Mutex
-	inFlight  bool
-	pending   *pendingUpdate
-	status    Status
-	onStatus  func(Status)
-	onRestart func()
+	mu                sync.Mutex
+	inFlight          bool
+	lastManualCheckAt time.Time
+	pending           *pendingUpdate
+	status            Status
+	onStatus          func(Status)
+	onRestart         func()
 }
 
 // HandleStartupHandoff waits for an exiting predecessor process (when relaunched
@@ -126,6 +130,9 @@ func CleanupStaleBackup(exeOverride string) {
 func New(opts Options) *Updater {
 	if opts.CheckInterval <= 0 {
 		opts.CheckInterval = 4 * time.Hour
+	}
+	if opts.ManualCheckDebounce <= 0 {
+		opts.ManualCheckDebounce = defaultManualCheckDebounce
 	}
 	if opts.StartupDelay < 0 {
 		opts.StartupDelay = 0
@@ -178,10 +185,11 @@ func New(opts Options) *Updater {
 	}
 
 	return &Updater{
-		opts:         opts,
-		client:       newSafeHTTPClient(opts.HTTPClient, opts.AllowLoopbackHTTP),
-		now:          opts.Now,
-		storeManaged: storeManaged,
+		opts:           opts,
+		client:         newSafeHTTPClient(opts.HTTPClient, opts.AllowLoopbackHTTP),
+		now:            opts.Now,
+		manualDebounce: opts.ManualCheckDebounce,
+		storeManaged:   storeManaged,
 		replaceFn:    opts.ReplaceFn,
 		relaunchFn:   opts.RelaunchFn,
 		onStatus:     opts.OnStatus,
@@ -299,14 +307,39 @@ func (u *Updater) releasePageURL(rel githubRelease) string {
 // When a newer stable release is found, it records the pending release metadata
 // and sets Status.State to "available" without downloading or modifying any binary.
 func (u *Updater) CheckForUpdate(ctx context.Context) {
-	if !u.isActive() {
-		return
+	u.check(ctx, false)
+}
+
+// CheckForUpdateNow immediately checks GitHub Releases for the latest release,
+// bypassing the periodic CheckInterval while debouncing repeated manual triggers
+// for ManualCheckDebounce (default 5 seconds).
+func (u *Updater) CheckForUpdateNow(ctx context.Context) Status {
+	return u.check(ctx, true)
+}
+
+func (u *Updater) check(ctx context.Context, manual bool) Status {
+	if manual {
+		if strings.TrimSpace(u.opts.Repo) == "" {
+			return u.Status()
+		}
+	} else if !u.isActive() {
+		return u.Status()
 	}
 
+	now := u.now().UTC()
 	u.mu.Lock()
 	if u.inFlight {
+		snap := u.status
 		u.mu.Unlock()
-		return
+		return snap
+	}
+	if manual && !u.lastManualCheckAt.IsZero() && !now.Before(u.lastManualCheckAt) && now.Sub(u.lastManualCheckAt) < u.manualDebounce {
+		snap := u.status
+		u.mu.Unlock()
+		return snap
+	}
+	if manual {
+		u.lastManualCheckAt = now
 	}
 	u.inFlight = true
 	u.mu.Unlock()
@@ -317,14 +350,15 @@ func (u *Updater) CheckForUpdate(ctx context.Context) {
 		u.mu.Unlock()
 	}()
 
-	now := u.now().UTC()
 	st := loadState(u.opts.StatePath)
-	if delay := nextCheckDelay(now, st.LastCheckAt, u.opts.CheckInterval); delay > 0 {
-		u.setStatus(func(s *Status) {
-			s.LastCheckAt = st.LastCheckAt.UTC().Format(time.RFC3339)
-			s.NextCheckAt = now.Add(delay).Format(time.RFC3339)
-		})
-		return
+	if !manual {
+		if delay := nextCheckDelay(now, st.LastCheckAt, u.opts.CheckInterval); delay > 0 {
+			u.setStatus(func(s *Status) {
+				s.LastCheckAt = st.LastCheckAt.UTC().Format(time.RFC3339)
+				s.NextCheckAt = now.Add(delay).Format(time.RFC3339)
+			})
+			return u.Status()
+		}
 	}
 
 	// Persist check attempt timestamp immediately so failures/rate limits still respect the 4-hour cap.
@@ -356,19 +390,62 @@ func (u *Updater) CheckForUpdate(ctx context.Context) {
 			s.Message = "Update check failed"
 			s.Error = err.Error()
 		})
-		return
+		return u.Status()
 	}
+
+	_, curSemverErr := ParseSemver(u.opts.CurrentVersion)
+	disabledMode := curSemverErr != nil || !u.opts.Enabled
 
 	if res.notModified {
 		u.setStatus(func(s *Status) {
-			s.State = "up_to_date"
-			if st.LastKnownVersion != "" {
-				s.LatestVersion = st.LastKnownVersion
+			if disabledMode {
+				s.State = "disabled"
+				if st.LastKnownVersion != "" {
+					s.LatestVersion = st.LastKnownVersion
+					if curSemverErr != nil {
+						s.Message = fmt.Sprintf("Development build (%s) — latest GitHub release is %s", u.opts.CurrentVersion, st.LastKnownVersion)
+					} else {
+						s.Message = fmt.Sprintf("Auto-update is disabled — latest GitHub release is %s", st.LastKnownVersion)
+					}
+				} else {
+					s.Message = "Up to date"
+				}
+			} else {
+				s.State = "up_to_date"
+				if st.LastKnownVersion != "" {
+					s.LatestVersion = st.LastKnownVersion
+				}
+				s.Message = "Up to date"
 			}
-			s.Message = "Up to date"
 			s.Error = ""
 		})
-		return
+		return u.Status()
+	}
+
+	if disabledMode {
+		u.mu.Lock()
+		u.pending = nil
+		u.mu.Unlock()
+
+		releaseURL := u.releasePageURL(res.release)
+		st.ETag = res.etag
+		st.LastCheckedVersion = u.opts.CurrentVersion
+		st.LastKnownVersion = res.release.TagName
+		if err := saveState(u.opts.StatePath, st); err != nil {
+			log.Printf("WARN updater save state: %v", err)
+		}
+		u.setStatus(func(s *Status) {
+			s.State = "disabled"
+			s.LatestVersion = res.release.TagName
+			s.ReleaseURL = releaseURL
+			if curSemverErr != nil {
+				s.Message = fmt.Sprintf("Development build (%s) — latest GitHub release is %s", u.opts.CurrentVersion, res.release.TagName)
+			} else {
+				s.Message = fmt.Sprintf("Auto-update is disabled — latest GitHub release is %s", res.release.TagName)
+			}
+			s.Error = ""
+		})
+		return u.Status()
 	}
 
 	newer, err := IsNewer(res.release.TagName, u.opts.CurrentVersion)
@@ -379,7 +456,7 @@ func (u *Updater) CheckForUpdate(ctx context.Context) {
 			s.Message = "Invalid release tag"
 			s.Error = err.Error()
 		})
-		return
+		return u.Status()
 	}
 
 	if !newer {
@@ -400,7 +477,7 @@ func (u *Updater) CheckForUpdate(ctx context.Context) {
 			s.Message = "Up to date"
 			s.Error = ""
 		})
-		return
+		return u.Status()
 	}
 
 	releaseURL := u.releasePageURL(res.release)
@@ -425,7 +502,7 @@ func (u *Updater) CheckForUpdate(ctx context.Context) {
 			s.Message = fmt.Sprintf("A new version of Reapers Helper (%s) is available from the Microsoft Store.", res.release.TagName)
 			s.Error = ""
 		})
-		return
+		return u.Status()
 	}
 
 	assetName := AssetName(u.opts.GOOS, u.opts.GOARCH)
@@ -455,7 +532,7 @@ func (u *Updater) CheckForUpdate(ctx context.Context) {
 			s.Message = "Update asset unavailable for this platform"
 			s.Error = errMsg
 		})
-		return
+		return u.Status()
 	}
 
 	var checksumURL string
@@ -480,7 +557,7 @@ func (u *Updater) CheckForUpdate(ctx context.Context) {
 			s.Message = "Update checksum verification failed"
 			s.Error = errMsg
 		})
-		return
+		return u.Status()
 	}
 
 	u.mu.Lock()
@@ -506,6 +583,7 @@ func (u *Updater) CheckForUpdate(ctx context.Context) {
 		s.Message = fmt.Sprintf("Update %s available", res.release.TagName)
 		s.Error = ""
 	})
+	return u.Status()
 }
 
 // ApplyUpdate downloads, SHA-256 verifies, stages, replaces the running executable,
