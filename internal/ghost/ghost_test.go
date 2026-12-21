@@ -3,6 +3,7 @@ package ghost
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -138,3 +139,69 @@ func TestParseAndListVisibleShips(t *testing.T) {
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+func TestClientStructuredPipeTimeoutError(t *testing.T) {
+	t.Run("ok=false JSON response with pipe_error and reason=timeout", func(t *testing.T) {
+		runner := stubRunner{fn: func(_ string, _ []string, _ []string, _ []byte) ([]byte, []byte, error) {
+			return []byte(`{"ok":false,"error":"pipe_error","reason":"timeout"}`), nil, nil
+		}}
+		c := NewClient(ResolvedCLI{Path: "/mock/gp", Exists: true}, "", "", runner)
+		_, err := c.GetSystemMap(context.Background(), "Reaper One", "30000001")
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !IsPipeTimeout(err) {
+			t.Fatalf("expected IsPipeTimeout(err)=true, got false (err=%v)", err)
+		}
+		var pe *ProtocolError
+		if !errors.As(err, &pe) || pe.Code != "pipe_error" || pe.Reason != "timeout" {
+			t.Fatalf("expected ProtocolError{pipe_error, timeout}, got %#v", pe)
+		}
+	})
+
+	t.Run("non-zero CLI exit with nested details.reason JSON on stderr", func(t *testing.T) {
+		runner := stubRunner{fn: func(_ string, _ []string, _ []string, _ []byte) ([]byte, []byte, error) {
+			return nil, []byte(`{"error":"pipe_error","details":{"reason":"timeout"}}`), errors.New("exit status 1")
+		}}
+		c := NewClient(ResolvedCLI{Path: "/mock/gp", Exists: true}, "", "", runner)
+		_, err := c.GetMapInfo(context.Background(), "Reaper One", "30000001")
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !IsPipeTimeout(err) {
+			t.Fatalf("expected IsPipeTimeout(err)=true, got false (err=%v)", err)
+		}
+	})
+
+	t.Run("pipe_error with different reason is not a pipe timeout", func(t *testing.T) {
+		runner := stubRunner{fn: func(_ string, _ []string, _ []string, _ []byte) ([]byte, []byte, error) {
+			return []byte(`{"ok":false,"error":"pipe_error","reason":"broken_pipe"}`), nil, nil
+		}}
+		c := NewClient(ResolvedCLI{Path: "/mock/gp", Exists: true}, "", "", runner)
+		_, err := c.GetSystemMap(context.Background(), "Reaper One", "30000001")
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if IsPipeTimeout(err) {
+			t.Fatalf("expected IsPipeTimeout(err)=false for broken_pipe, got true")
+		}
+		var pe *ProtocolError
+		if !errors.As(err, &pe) || pe.Code != "pipe_error" || pe.Reason != "broken_pipe" {
+			t.Fatalf("expected ProtocolError{pipe_error, broken_pipe}, got %#v", pe)
+		}
+	})
+
+	t.Run("human-readable error text mentioning pipe_error and timeout is not matched", func(t *testing.T) {
+		runner := stubRunner{fn: func(_ string, _ []string, _ []string, _ []byte) ([]byte, []byte, error) {
+			return nil, []byte("pipe_error: reason: timeout waiting for game client"), errors.New("exit status 1")
+		}}
+		c := NewClient(ResolvedCLI{Path: "/mock/gp", Exists: true}, "", "", runner)
+		_, err := c.GetSystemMap(context.Background(), "Reaper One", "30000001")
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if IsPipeTimeout(err) {
+			t.Fatalf("expected IsPipeTimeout(err)=false for unstructured text, got true (err=%v)", err)
+		}
+	})
+}

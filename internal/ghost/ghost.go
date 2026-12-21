@@ -3,12 +3,16 @@
 package ghost
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/frontier-reapers/go-ghostprotocol"
 )
@@ -25,8 +29,176 @@ type (
 	SystemMapData      = ghostprotocol.SystemMapData
 	SystemMapInfo      = ghostprotocol.SystemMapInfo
 	ShipSnapshot       = ghostprotocol.ShipSnapshot
-	Client             = ghostprotocol.Client
 )
+
+// ProtocolError represents a structured error payload returned by the GhostProtocol CLI.
+type ProtocolError struct {
+	Code   string
+	Reason string
+	Err    error
+}
+
+// Error returns the underlying error message or a compact code/reason string.
+func (e *ProtocolError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	if e.Reason != "" {
+		return fmt.Sprintf("ghostprotocol %s (%s)", e.Code, e.Reason)
+	}
+	return fmt.Sprintf("ghostprotocol %s", e.Code)
+}
+
+// Unwrap returns the underlying error wrapped by ProtocolError.
+func (e *ProtocolError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// IsPipeTimeout reports whether err is a structured GhostProtocol pipe_error with reason timeout.
+// It inspects structured ProtocolError fields rather than matching human-readable error text.
+func IsPipeTimeout(err error) bool {
+	var pe *ProtocolError
+	if !errors.As(err, &pe) {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(pe.Code), "pipe_error") &&
+		strings.EqualFold(strings.TrimSpace(pe.Reason), "timeout")
+}
+
+// Client wraps ghostprotocol.Client to preserve structured CLI JSON error fields
+// (such as error="pipe_error", reason="timeout") across command calls.
+type Client struct {
+	*ghostprotocol.Client
+}
+
+type protocolErrorSlotKey struct{}
+
+type protocolErrorSlot struct {
+	mu     sync.Mutex
+	code   string
+	reason string
+}
+
+func (s *protocolErrorSlot) set(code, reason string) {
+	s.mu.Lock()
+	s.code = code
+	s.reason = reason
+	s.mu.Unlock()
+}
+
+func (s *protocolErrorSlot) get() (string, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.code, s.reason
+}
+
+func withProtocolErrorSlot(ctx context.Context) (context.Context, *protocolErrorSlot) {
+	if existing, ok := ctx.Value(protocolErrorSlotKey{}).(*protocolErrorSlot); ok && existing != nil {
+		return ctx, existing
+	}
+	slot := &protocolErrorSlot{}
+	return context.WithValue(ctx, protocolErrorSlotKey{}, slot), slot
+}
+
+func protocolErrorSlotFromContext(ctx context.Context) *protocolErrorSlot {
+	slot, _ := ctx.Value(protocolErrorSlotKey{}).(*protocolErrorSlot)
+	return slot
+}
+
+func wrapProtocolError(err error, slot *protocolErrorSlot) error {
+	if err == nil || slot == nil {
+		return err
+	}
+	code, reason := slot.get()
+	if code == "" {
+		return err
+	}
+	return &ProtocolError{Code: code, Reason: reason, Err: err}
+}
+
+type protocolErrorRunner struct {
+	inner CommandRunner
+}
+
+func (r protocolErrorRunner) Run(ctx context.Context, name string, args []string, stdin []byte) ([]byte, []byte, error) {
+	stdout, stderr, err := r.inner.Run(ctx, name, args, stdin)
+	r.capture(ctx, stdout, stderr, err != nil)
+	return stdout, stderr, err
+}
+
+func (r protocolErrorRunner) RunWithEnv(ctx context.Context, name string, args []string, env []string, stdin []byte) ([]byte, []byte, error) {
+	var stdout, stderr []byte
+	var err error
+	if envRunner, ok := r.inner.(EnvCommandRunner); ok {
+		stdout, stderr, err = envRunner.RunWithEnv(ctx, name, args, env, stdin)
+	} else {
+		stdout, stderr, err = r.inner.Run(ctx, name, args, stdin)
+	}
+	r.capture(ctx, stdout, stderr, err != nil)
+	return stdout, stderr, err
+}
+
+func (r protocolErrorRunner) capture(ctx context.Context, stdout, stderr []byte, failed bool) {
+	slot := protocolErrorSlotFromContext(ctx)
+	if slot == nil {
+		return
+	}
+	if code, reason, ok := parseProtocolErrorPayload(stderr, failed); ok {
+		slot.set(code, reason)
+		return
+	}
+	if code, reason, ok := parseProtocolErrorPayload(stdout, failed); ok {
+		slot.set(code, reason)
+	}
+}
+
+func parseProtocolErrorPayload(raw []byte, allowWithoutOK bool) (string, string, bool) {
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(raw, []byte("\ufeff")))
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", "", false
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(trimmed, &payload); err != nil {
+		return "", "", false
+	}
+	if okVal, hasOK := payload["ok"].(bool); hasOK {
+		if okVal {
+			return "", "", false
+		}
+	} else if !allowWithoutOK {
+		return "", "", false
+	}
+
+	var code, reason string
+	switch errField := payload["error"].(type) {
+	case string:
+		code = strings.TrimSpace(errField)
+	case map[string]any:
+		code = anyString(errField["code"])
+		if code == "" {
+			code = anyString(errField["error"])
+		}
+		reason = anyString(errField["reason"])
+	}
+	if reason == "" {
+		reason = anyString(payload["reason"])
+	}
+	if reason == "" {
+		if details, ok := payload["details"].(map[string]any); ok {
+			reason = anyString(details["reason"])
+		}
+	}
+	if code == "" {
+		return "", "", false
+	}
+	return code, reason, true
+}
 
 // NewClient constructs a GhostProtocol CLI client defaulting to program
 // "reapers-helper", scope "observe", and honoring REAPERS_HELPER_WINE.
@@ -37,11 +209,49 @@ func NewClient(cli ResolvedCLI, program, scopes string, runner CommandRunner) *C
 	if scopes == "" {
 		scopes = "observe"
 	}
-	c := ghostprotocol.NewClient(cli, program, scopes, runner)
+	if runner == nil {
+		runner = ExecRunner{}
+	}
+	c := ghostprotocol.NewClient(cli, program, scopes, protocolErrorRunner{inner: runner})
 	if envWine := strings.TrimSpace(os.Getenv("REAPERS_HELPER_WINE")); envWine != "" {
 		c.SetWineBinOverride(envWine)
 	}
-	return c
+	return &Client{Client: c}
+}
+
+// Call invokes a GhostProtocol command and wraps structured JSON error payloads in *ProtocolError.
+func (c *Client) Call(ctx context.Context, character, command string, arguments map[string]any) (map[string]any, error) {
+	ctx, slot := withProtocolErrorSlot(ctx)
+	res, err := c.Client.Call(ctx, character, command, arguments)
+	return res, wrapProtocolError(err, slot)
+}
+
+// ListKnownSystems wraps structured GhostProtocol errors from list_known_systems.
+func (c *Client) ListKnownSystems(ctx context.Context, character string) (*KnownSystemsResult, error) {
+	ctx, slot := withProtocolErrorSlot(ctx)
+	res, err := c.Client.ListKnownSystems(ctx, character)
+	return res, wrapProtocolError(err, slot)
+}
+
+// GetSystemMap wraps structured GhostProtocol errors from get_system_map.
+func (c *Client) GetSystemMap(ctx context.Context, character, solarSystemID string) (*SystemMapData, error) {
+	ctx, slot := withProtocolErrorSlot(ctx)
+	res, err := c.Client.GetSystemMap(ctx, character, solarSystemID)
+	return res, wrapProtocolError(err, slot)
+}
+
+// GetMapInfo wraps structured GhostProtocol errors from get_map_info.
+func (c *Client) GetMapInfo(ctx context.Context, character, solarSystemID string) (*SystemMapInfo, error) {
+	ctx, slot := withProtocolErrorSlot(ctx)
+	res, err := c.Client.GetMapInfo(ctx, character, solarSystemID)
+	return res, wrapProtocolError(err, slot)
+}
+
+// ListKillReports wraps structured GhostProtocol errors from list_kill_reports.
+func (c *Client) ListKillReports(ctx context.Context, character, kind string) (map[string]any, error) {
+	ctx, slot := withProtocolErrorSlot(ctx)
+	res, err := c.Client.ListKillReports(ctx, character, kind)
+	return res, wrapProtocolError(err, slot)
 }
 
 // ResolveCLI locates ghostprotocol/armyofone/swarm across Windows, macOS, and Linux (Wine/Lutris/Proton/WSL).

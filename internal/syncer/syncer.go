@@ -118,6 +118,8 @@ type Options struct {
 	OnStatus               func(Status)
 	OnCollectionError      func(category, errorCode, summary string, detail map[string]any)
 	Now                    func() time.Time
+	SurveyTimeoutThreshold time.Duration
+	AfterFunc              func(d time.Duration, f func()) Timer
 }
 
 // Syncer runs low-frequency background sync only while EVE Frontier (exefile.exe) is open.
@@ -132,9 +134,11 @@ type Syncer struct {
 	maxFailures      int
 	backoffInitial   time.Duration
 	backoffMax       time.Duration
-	onStatus         func(Status)
-	onError          func(category, errorCode, summary string, detail map[string]any)
-	now              func() time.Time
+	onStatus               func(Status)
+	onError                func(category, errorCode, summary string, detail map[string]any)
+	now                    func() time.Time
+	surveyTimeoutThreshold time.Duration
+	afterFunc              func(d time.Duration, f func()) Timer
 
 	mu                sync.Mutex
 	stepMu            sync.Mutex
@@ -143,6 +147,7 @@ type Syncer struct {
 	preferredChar     string
 	lastSyncAttempt   time.Time
 	nextRetryAt       time.Time
+	surveyTimeout     surveyTimeoutIncident
 	knownSystemsBySid map[string]string // solar_system_id -> Reapers Arsenal system record id
 	knownSystemsByNm  map[string]string // system name -> Reapers Arsenal system record id
 	knownConns        map[string]bool
@@ -185,21 +190,33 @@ func New(opts Options) *Syncer {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	surveyTimeoutThreshold := opts.SurveyTimeoutThreshold
+	if surveyTimeoutThreshold <= 0 {
+		surveyTimeoutThreshold = DefaultSurveyTimeoutThreshold
+	}
+	afterFn := opts.AfterFunc
+	if afterFn == nil {
+		afterFn = func(d time.Duration, f func()) Timer {
+			return time.AfterFunc(d, f)
+		}
+	}
 	cli := opts.Ghost.CLI()
 	return &Syncer{
-		proc:             opts.ProcChecker,
-		ghost:            opts.Ghost,
-		arsenal:          opts.Arsenal,
-		scopes:           opts.Scopes,
-		resolveClientCLI: opts.ResolveClientCLI,
-		pollInterval:     poll,
-		checkInterval:    check,
-		maxFailures:      maxFailures,
-		backoffInitial:   backoffInitial,
-		backoffMax:       backoffMax,
-		onStatus:         opts.OnStatus,
-		onError:          opts.OnCollectionError,
-		now:              nowFn,
+		proc:                   opts.ProcChecker,
+		ghost:                  opts.Ghost,
+		arsenal:                opts.Arsenal,
+		scopes:                 opts.Scopes,
+		resolveClientCLI:       opts.ResolveClientCLI,
+		pollInterval:           poll,
+		checkInterval:          check,
+		maxFailures:            maxFailures,
+		backoffInitial:         backoffInitial,
+		backoffMax:             backoffMax,
+		onStatus:               opts.OnStatus,
+		onError:                opts.OnCollectionError,
+		now:                    nowFn,
+		surveyTimeoutThreshold: surveyTimeoutThreshold,
+		afterFunc:              afterFn,
 		status: Status{
 			CLIPath:     cli.Path,
 			CLIExists:   cli.Exists,
@@ -243,6 +260,7 @@ func (s *Syncer) SetAuthenticated(auth bool, preferredCharacter string) {
 		s.status.ActiveWorldName = ""
 		s.status.ActiveWorldVersion = 0
 		s.status.LastError = ""
+		s.resetSurveyTimeoutLocked()
 	}
 	st := s.copyStatusLocked()
 	s.mu.Unlock()
@@ -283,6 +301,9 @@ func (s *Syncer) SetPollInterval(d time.Duration) {
 func (s *Syncer) SetPaused(paused bool) {
 	s.mu.Lock()
 	s.status.Paused = paused
+	if paused {
+		s.resetSurveyTimeoutLocked()
+	}
 	st := s.copyStatusLocked()
 	s.mu.Unlock()
 	s.emit(st)
@@ -423,6 +444,7 @@ func (s *Syncer) TriggerNow() {
 
 // Run executes the low-frequency background loop until ctx is cancelled.
 func (s *Syncer) Run(ctx context.Context) {
+	defer s.clearSurveyTimeoutIncident()
 	s.step(ctx, stepScheduled)
 	ticker := time.NewTicker(s.checkInterval)
 	defer ticker.Stop()
@@ -540,6 +562,7 @@ func (s *Syncer) step(ctx context.Context, mode stepMode) {
 		s.status.SelectedPaired = false
 		s.status.ClientSameLocation = false
 		s.status.Syncing = false
+		s.resetSurveyTimeoutLocked()
 		if !s.status.CircuitOpen {
 			s.resetBackoffLocked()
 			s.status.LastSyncMessage = "Idle (EVE Frontier client not detected)"
@@ -577,8 +600,11 @@ func (s *Syncer) step(ctx context.Context, mode stepMode) {
 	if shouldSync && mode == stepScheduled && s.status.ConsecutiveFailures == 0 && !s.lastSyncAttempt.IsZero() && s.now().Sub(s.lastSyncAttempt) < s.pollInterval {
 		shouldSync = false
 	}
-	if !eligibleToSync && s.status.ConsecutiveFailures > 0 {
-		s.recordSuccessLocked()
+	if !eligibleToSync {
+		s.resetSurveyTimeoutLocked()
+		if s.status.ConsecutiveFailures > 0 {
+			s.recordSuccessLocked()
+		}
 	}
 	if !shouldSync {
 		if !s.authenticated {
@@ -625,6 +651,7 @@ func (s *Syncer) step(ctx context.Context, mode stepMode) {
 	s.mu.Unlock()
 	s.emit(st)
 	s.signalRetryUpdate()
+	s.maybeStageSurveyTimeout()
 }
 
 func (s *Syncer) reconcileSelectedLocked(clients []ghost.GameClient) {
@@ -849,10 +876,14 @@ func (s *Syncer) syncMapData(ctx context.Context, charName string) (string, erro
 				s.emit(st)
 			}
 			fetchMapInfo := target.isHere || target.entry.Visited
-			ok, err := s.syncSystemSurvey(ctx, fence, charName, target.entry, target.recID, fetchMapInfo)
+			ok, isPipeTimeout, err := s.syncSystemSurvey(ctx, fence, charName, target.entry, target.recID, fetchMapInfo)
 			if err != nil {
 				log.Printf("ERROR survey (%s / %s): %v", target.entry.Name, target.recID, err)
-				s.reportCollectionError("location", "survey_sync_failed", err.Error(), nil)
+				if isPipeTimeout {
+					s.recordSurveyPipeTimeout()
+				} else {
+					s.reportCollectionError("location", "survey_sync_failed", err.Error(), nil)
+				}
 				if arsenal.IsWorldChanged(err) {
 					return "", err
 				}
@@ -862,6 +893,7 @@ func (s *Syncer) syncMapData(ctx context.Context, charName string) (string, erro
 				}
 				continue
 			}
+			s.clearSurveyTimeoutIncident()
 			consecutiveSurveyErrs = 0
 			if !target.isHere {
 				s.mu.Lock()
@@ -892,7 +924,7 @@ func (s *Syncer) syncSystemSurvey(
 	entry ghost.KnownSystem,
 	recordID string,
 	fetchMapInfo bool,
-) (bool, error) {
+) (bool, bool, error) {
 	smap, mapErr := s.ghost.GetSystemMap(ctx, charName, entry.ID)
 	if mapErr != nil {
 		log.Printf("WARN ghost.GetSystemMap (%s): %v", entry.ID, mapErr)
@@ -906,7 +938,8 @@ func (s *Syncer) syncSystemSurvey(
 		}
 	}
 	if mapErr != nil && (!fetchMapInfo || infoErr != nil) {
-		return false, fmt.Errorf("ghostprotocol survey %s: %w", entry.Name, mapErr)
+		isPipeTimeout := ghost.IsPipeTimeout(mapErr) && (!fetchMapInfo || ghost.IsPipeTimeout(infoErr))
+		return false, isPipeTimeout, fmt.Errorf("ghostprotocol survey %s: %w", entry.Name, mapErr)
 	}
 
 	req := arsenal.SystemSurveyRequest{}
@@ -938,7 +971,7 @@ func (s *Syncer) syncSystemSurvey(
 		}
 	}
 	if !hasField {
-		return false, nil
+		return false, false, nil
 	}
 
 	sigBytes, _ := json.Marshal(req)
@@ -947,17 +980,17 @@ func (s *Syncer) syncSystemSurvey(
 	prev := s.surveyedHashes[recordID]
 	s.mu.Unlock()
 	if prev == sig {
-		return false, nil
+		return false, false, nil
 	}
 
 	idem := deterministicKey("survey", fence.WorldID, []string{recordID, sig})
 	if err := s.arsenal.SubmitSystemSurvey(ctx, fence, recordID, req, idem); err != nil {
-		return false, fmt.Errorf("survey %s (%s): %w", entry.Name, entry.ID, err)
+		return false, false, fmt.Errorf("survey %s (%s): %w", entry.Name, entry.ID, err)
 	}
 	s.mu.Lock()
 	s.surveyedHashes[recordID] = sig
 	s.mu.Unlock()
-	return true, nil
+	return true, false, nil
 }
 
 func (s *Syncer) syncKillmails(ctx context.Context, charName string) string {
