@@ -28,7 +28,7 @@ jobs:
             ldflags: -s -w
           - os: windows-latest
             artifact: reapers-helper-windows-amd64.exe
-            tags: desktop,production
+            tags: desktop,production,wv2runtime.browser
             ldflags: -H windowsgui
     runs-on: ${{ matrix.os }}
     steps:
@@ -116,6 +116,7 @@ jobs:
           EOF
             go build -o "${RUNNER_TEMP}/go-keep-symbols.exe" "${RUNNER_TEMP}/go_keep_symbols.go"
             "$(go env GOPATH)/bin/wails" build -s -skipbindings -nosyncgomod -m \
+              -webview2 browser \
               -compiler "${RUNNER_TEMP}/go-keep-symbols.exe" \
               -ldflags "${VERSION_LDFLAG}" \
               -o "${{ matrix.artifact }}"

@@ -64,11 +64,11 @@ build version='dev':
 [windows]
 build version='dev':
     New-Item -ItemType Directory -Force -Path dist | Out-Null
-    go build -tags "desktop,production" -ldflags "-H windowsgui -X {{version_pkg}}={{version}}" -o dist/reapers-helper.exe .
+    go build -tags "desktop,production,wv2runtime.browser" -ldflags "-H windowsgui -X {{version_pkg}}={{version}}" -o dist/reapers-helper.exe .
 
 # Build the desktop app via the Wails CLI
 build-wails version='dev':
-    wails build -s -skipbindings -nosyncgomod -m -ldflags "-X {{version_pkg}}={{version}}"
+    wails build -s -skipbindings -nosyncgomod -m -webview2 browser -ldflags "-X {{version_pkg}}={{version}}"
 
 # Remove build artifacts
 [unix]
