@@ -60,6 +60,10 @@ func (e *ProtocolError) Unwrap() error {
 	return e.Err
 }
 
+// ErrClientUnavailable indicates GhostProtocol confirmed no running game client
+// is available for the requested character.
+var ErrClientUnavailable = errors.New("ghostprotocol client unavailable")
+
 // IsPipeTimeout reports whether err is a structured GhostProtocol pipe_error with reason timeout.
 // It inspects structured ProtocolError fields rather than matching human-readable error text.
 func IsPipeTimeout(err error) bool {
@@ -69,6 +73,31 @@ func IsPipeTimeout(err error) bool {
 	}
 	return strings.EqualFold(strings.TrimSpace(pe.Code), "pipe_error") &&
 		strings.EqualFold(strings.TrimSpace(pe.Reason), "timeout")
+}
+
+// IsClientUnavailable reports whether err is a confirmed GhostProtocol missing/unavailable
+// game client error, using ErrClientUnavailable or structured ProtocolError fields rather
+// than inferring from a generic CLI exit status.
+func IsClientUnavailable(err error) bool {
+	if errors.Is(err, ErrClientUnavailable) {
+		return true
+	}
+	var pe *ProtocolError
+	if !errors.As(err, &pe) {
+		return false
+	}
+	code := strings.ToLower(strings.TrimSpace(pe.Code))
+	reason := strings.ToLower(strings.TrimSpace(pe.Reason))
+	switch code {
+	case "no_client", "client_not_found", "character_not_found", "client_unavailable":
+		return true
+	case "pipe_error":
+		switch reason {
+		case "not_found", "no_client", "client_not_found", "not_running":
+			return true
+		}
+	}
+	return false
 }
 
 // Client wraps ghostprotocol.Client to preserve structured CLI JSON error fields
@@ -306,9 +335,16 @@ type Caller interface {
 
 // ListVisibleShips queries `list_ships` (observe scope) and returns visible player ships.
 // Transient non-space errors (`not_in_space`, `system_loading`) return an empty slice without error.
+// Confirmed missing-client structured errors are wrapped with ErrClientUnavailable.
 func ListVisibleShips(ctx context.Context, caller Caller, character string) ([]VisibleShip, error) {
 	resp, err := caller.Call(ctx, character, "list_ships", nil)
 	if err != nil {
+		if IsClientUnavailable(err) {
+			if errors.Is(err, ErrClientUnavailable) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %w", ErrClientUnavailable, err)
+		}
 		msg := strings.ToLower(err.Error())
 		if strings.Contains(msg, "not_in_space") || strings.Contains(msg, "system_loading") {
 			return nil, nil

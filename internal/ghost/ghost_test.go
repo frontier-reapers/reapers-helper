@@ -205,3 +205,19 @@ func TestClientStructuredPipeTimeoutError(t *testing.T) {
 		}
 	})
 }
+
+func TestListVisibleShipsClientUnavailableClassification(t *testing.T) {
+	_, err := ListVisibleShips(context.Background(), stubCaller{
+		err: &ProtocolError{Code: "client_not_found", Reason: "not_running"},
+	}, "Scetrov")
+	if !IsClientUnavailable(err) || !errors.Is(err, ErrClientUnavailable) {
+		t.Fatalf("expected ErrClientUnavailable for structured client_not_found, got %v", err)
+	}
+
+	_, err = ListVisibleShips(context.Background(), stubCaller{
+		err: errors.New("ghostprotocol call-json failed: exit status 1"),
+	}, "Scetrov")
+	if err == nil || IsClientUnavailable(err) {
+		t.Fatalf("generic exit must not be classified as client unavailable, got %v", err)
+	}
+}

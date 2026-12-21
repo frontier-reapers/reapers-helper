@@ -582,3 +582,97 @@ func TestPresenceReporterResetUpgradeDismissedAnd12MinuteStaleOffline(t *testing
 		t.Fatalf("expected offline and cleared proximity after 13m without heartbeat, got %+v", rep.Status())
 	}
 }
+
+type dynamicShips struct {
+	ships []ghost.VisibleShip
+	err   error
+	calls int
+}
+
+func (d *dynamicShips) ListVisibleShips(_ context.Context, _ string) ([]ghost.VisibleShip, error) {
+	d.calls++
+	if d.err != nil {
+		return nil, d.err
+	}
+	return d.ships, nil
+}
+
+func TestPresenceReporterMissingClientClearsShipsWithoutErrorFlood(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	snap := LocalSnapshot{
+		ClientRunning:     true,
+		SameLocationCLI:   true,
+		SelectedCharacter: "Alpha",
+		SelectedPaired:    true,
+		CurrentSystemID:   "3001",
+		CurrentSystemName: "SYS-A",
+	}
+	target := &fakeTarget{
+		proximity: []arsenal.ProximityPilot{{CharacterID: "c2", GameID: "222", CharacterName: "Zulu", SolarSystemID: "3001"}},
+	}
+	ships := &dynamicShips{
+		ships: []ghost.VisibleShip{{PilotID: "222", PilotName: "Zulu", DistanceM: 4200}},
+	}
+	errRep := NewErrorReporter(ErrorReporterOptions{
+		Sink:   &fakeErrorSink{},
+		Scopes: fakeScopes{allow: map[string]bool{"telemetry:write": true}},
+		Now:    func() time.Time { return now },
+	})
+	errRep.SetAuthenticated(true)
+
+	rep := NewPresenceReporter(PresenceOptions{
+		Target:        target,
+		Scopes:        fakeScopes{allow: map[string]bool{"telemetry:write": true, "proximity:read": true}},
+		Ships:         ships,
+		Errors:        errRep,
+		Snapshot:      func() LocalSnapshot { return snap },
+		HelperVersion: "1.0.0",
+		Now:           func() time.Time { return now },
+	})
+	rep.SetAccount(true, true, true)
+
+	// 1. Healthy scan highlights ship on grid.
+	rep.Step(context.Background())
+	if st := rep.Status(); st.State != "online" || len(st.Proximity) != 1 || !st.Proximity[0].VisibleOnGrid {
+		t.Fatalf("expected online with VisibleOnGrid=true, got %+v", st)
+	}
+
+	// 2. Confirmed missing client clears stale cached ships, does not stage list_ships_failed, and keeps presence online.
+	now = now.Add(6 * time.Minute)
+	ships.err = &ghost.ProtocolError{Code: "no_client", Reason: "not_running"}
+	rep.Step(context.Background())
+	if st := rep.Status(); st.State != "online" || len(st.Proximity) != 1 || st.Proximity[0].VisibleOnGrid {
+		t.Fatalf("expected online with stale grid ships cleared on missing client, got %+v", st)
+	}
+	if len(errRep.Pending()) != 0 {
+		t.Fatalf("confirmed missing client must not stage list_ships_failed, got %+v", errRep.Pending())
+	}
+
+	// 3. Recovery on next eligible scan resumes grid highlighting immediately.
+	now = now.Add(6 * time.Minute)
+	ships.err = nil
+	rep.Step(context.Background())
+	if st := rep.Status(); !st.Proximity[0].VisibleOnGrid {
+		t.Fatalf("expected grid ships to recover on next scan, got %+v", st)
+	}
+
+	// 4. Switching characters must not leak cached ships from previous character.
+	now = now.Add(6 * time.Minute)
+	snap.SelectedCharacter = "Bravo"
+	ships.ships = nil
+	rep.Step(context.Background())
+	if st := rep.Status(); st.Proximity[0].VisibleOnGrid {
+		t.Fatalf("expected cross-character cache cleared, got %+v", st)
+	}
+
+	// 5. Generic unclassified CLI exit remains observable via redacted list_ships_failed diagnostic and does not halt presence.
+	now = now.Add(6 * time.Minute)
+	ships.err = errors.New("ghostprotocol call-json failed: exit status 1")
+	rep.Step(context.Background())
+	if st := rep.Status(); st.State != "online" || st.CircuitOpen {
+		t.Fatalf("failed ship scan must not halt presence or open presence breaker, got %+v", st)
+	}
+	if pending := errRep.Pending(); len(pending) != 1 || pending[0].ErrorCode != "list_ships_failed" {
+		t.Fatalf("expected unclassified exit to stage list_ships_failed, got %+v", pending)
+	}
+}

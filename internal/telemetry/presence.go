@@ -134,6 +134,7 @@ type PresenceReporter struct {
 	lastError          string
 	proximity          []ProximityEntry
 	cachedShips        []ghost.VisibleShip
+	cachedShipsChar    string
 	lastShipsRead      time.Time
 	triggerCh          chan struct{}
 }
@@ -497,10 +498,21 @@ func (p *PresenceReporter) recordFailure(err error, now time.Time) {
 
 func (p *PresenceReporter) loadShipsIfDue(ctx context.Context, charName string, now time.Time) []ghost.VisibleShip {
 	if p.ships == nil || charName == "" {
+		p.mu.Lock()
+		p.cachedShips = nil
+		p.cachedShipsChar = ""
+		p.lastShipsRead = time.Time{}
+		p.mu.Unlock()
 		return nil
 	}
 	p.mu.Lock()
-	fresh := !p.lastShipsRead.IsZero() && now.Sub(p.lastShipsRead) < p.shipsEvery
+	sameChar := strings.EqualFold(p.cachedShipsChar, charName)
+	if !sameChar {
+		p.cachedShips = nil
+		p.cachedShipsChar = ""
+		p.lastShipsRead = time.Time{}
+	}
+	fresh := sameChar && !p.lastShipsRead.IsZero() && now.Sub(p.lastShipsRead) < p.shipsEvery
 	cached := p.cachedShips
 	p.mu.Unlock()
 	if fresh {
@@ -510,6 +522,18 @@ func (p *PresenceReporter) loadShipsIfDue(ctx context.Context, charName string, 
 	defer cancel()
 	ships, err := p.ships.ListVisibleShips(reqCtx, charName)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if ghost.IsClientUnavailable(err) {
+			log.Printf("INFO telemetry list_ships unavailable: %v", err)
+			p.mu.Lock()
+			p.cachedShips = nil
+			p.cachedShipsChar = ""
+			p.lastShipsRead = time.Time{}
+			p.mu.Unlock()
+			return nil
+		}
 		log.Printf("WARN telemetry list_ships: %v", err)
 		if p.errors != nil {
 			p.errors.Report(ErrorReport{
@@ -522,6 +546,7 @@ func (p *PresenceReporter) loadShipsIfDue(ctx context.Context, charName string, 
 	}
 	p.mu.Lock()
 	p.cachedShips = ships
+	p.cachedShipsChar = charName
 	p.lastShipsRead = now
 	p.mu.Unlock()
 	return ships
