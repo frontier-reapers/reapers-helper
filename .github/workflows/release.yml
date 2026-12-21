@@ -253,10 +253,97 @@ jobs:
             release-assets/reapers-helper-windows-amd64.exe
             release-assets/reapers-helper-windows-amd64.msix
 
+      - name: Upload executables to VirusTotal
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${VT_API_KEY}" ]; then
+            echo "::warning::VT_API_KEY is not set; skipping VirusTotal upload."
+            exit 0
+          fi
+
+          VT_CFG="$(mktemp "${RUNNER_TEMP}/vt-curl.XXXXXX")"
+          RESP_FILE="$(mktemp "${RUNNER_TEMP}/vt-resp.XXXXXX")"
+          trap 'rm -f "${VT_CFG}" "${RESP_FILE}"' EXIT
+          chmod 600 "${VT_CFG}"
+          printf 'header = "x-apikey: %s"\n' "${VT_API_KEY}" > "${VT_CFG}"
+
+          vt_curl() {
+            local attempt=1
+            local max_attempts=4
+            local http_code
+            while true; do
+              http_code="$(curl -sS --connect-timeout 30 --max-time 300 -K "${VT_CFG}" -o "${RESP_FILE}" -w '%{http_code}' "$@")" || http_code="000"
+              if [ "${http_code}" -ge 200 ] && [ "${http_code}" -lt 300 ]; then
+                return 0
+              fi
+              if [ "${http_code}" -eq 429 ] && [ "${attempt}" -lt "${max_attempts}" ]; then
+                echo "VirusTotal rate limit (HTTP 429); sleeping 65s before retry ${attempt}/${max_attempts}..." >&2
+                sleep 65
+                attempt=$((attempt + 1))
+                continue
+              fi
+              if { [ "${http_code}" -ge 500 ] || [ "${http_code}" -eq 0 ]; } && [ "${attempt}" -lt "${max_attempts}" ]; then
+                echo "VirusTotal transient error (HTTP ${http_code}); sleeping 10s before retry ${attempt}/${max_attempts}..." >&2
+                sleep 10
+                attempt=$((attempt + 1))
+                continue
+              fi
+              echo "VirusTotal API request failed with HTTP ${http_code}:" >&2
+              cat "${RESP_FILE}" >&2
+              return 1
+            done
+          }
+
+          ASSETS=(
+            "reapers-helper-darwin-arm64"
+            "reapers-helper-linux-amd64"
+            "reapers-helper-windows-amd64.exe"
+            "reapers-helper-windows-amd64.msix"
+          )
+
+          NOTES_FILE="${RUNNER_TEMP}/vt-notes.md"
+          {
+            echo "## VirusTotal Scans"
+            echo ""
+            echo "| Asset | SHA-256 | Report |"
+            echo "| --- | --- | --- |"
+          } > "${NOTES_FILE}"
+
+          MAX_DIRECT_BYTES=33554432
+
+          for asset in "${ASSETS[@]}"; do
+            path="release-assets/${asset}"
+            sha256="$(sha256sum "${path}" | awk '{print $1}')"
+            size="$(stat -c%s "${path}")"
+
+            if [ "${size}" -gt "${MAX_DIRECT_BYTES}" ]; then
+              echo "Requesting VirusTotal large-file upload URL for ${asset} (${size} bytes)..."
+              vt_curl -X GET "https://www.virustotal.com/api/v3/files/upload_url"
+              upload_url="$(jq -er '.data' "${RESP_FILE}")"
+            else
+              upload_url="https://www.virustotal.com/api/v3/files"
+            fi
+
+            echo "Uploading ${asset} (${size} bytes) to VirusTotal..."
+            vt_curl -X POST "${upload_url}" -F "file=@${path}"
+            analysis_id="$(jq -er '.data.id' "${RESP_FILE}")"
+            echo "Submitted ${asset} (analysis id: ${analysis_id})"
+
+            echo "| \`${asset}\` | \`${sha256}\` | [VirusTotal](https://www.virustotal.com/gui/file/${sha256}) |" >> "${NOTES_FILE}"
+          done
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          NOTES_ARGS=()
+          if [ -s "${RUNNER_TEMP}/vt-notes.md" ]; then
+            NOTES_ARGS=(--notes-file "${RUNNER_TEMP}/vt-notes.md")
+          fi
           gh release create "${{ github.ref_name }}" release-assets/* \
             --title "Reapers Helper ${{ github.ref_name }}" \
+            "${NOTES_ARGS[@]}" \
             --generate-notes
