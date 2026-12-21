@@ -993,16 +993,52 @@ func (s *Syncer) syncSystemSurvey(
 	return true, false, nil
 }
 
+// classifyGhostCommandError distinguishes parent cancellation from structured
+// GhostProtocol client-unavailable, pipe-timeout, per-call deadline, and
+// unclassified command failures without guessing from human-readable text.
+func classifyGhostCommandError(ctx context.Context, err error) (failureClass string, parentCancelled bool) {
+	if ctx != nil && ctx.Err() != nil {
+		return "parent_cancelled", true
+	}
+	switch {
+	case ghost.IsClientUnavailable(err):
+		return "client_unavailable", false
+	case ghost.IsPipeTimeout(err):
+		return "pipe_timeout", false
+	case errors.Is(err, context.DeadlineExceeded):
+		return "call_deadline_exceeded", false
+	default:
+		return "command_error", false
+	}
+}
+
 func (s *Syncer) syncKillmails(ctx context.Context, charName string) string {
 	submitted := 0
 	var lastNote string
 	var unmapped []killmail.Unmapped
+	anyFailed := false
 
 	for _, kind := range []string{"kills", "losses"} {
+		if ctx.Err() != nil {
+			return ""
+		}
 		resp, err := s.ghost.ListKillReports(ctx, charName, kind)
 		if err != nil {
-			log.Printf("ERROR killmail list_kill_reports (%s): %v", kind, err)
-			s.reportCollectionError("killmail", "list_kill_reports_failed", err.Error(), map[string]any{"kind": kind})
+			class, parentCancelled := classifyGhostCommandError(ctx, err)
+			if parentCancelled {
+				return ""
+			}
+			anyFailed = true
+			if class == "client_unavailable" {
+				log.Printf("INFO killmail list_kill_reports (%s) unavailable: %v", kind, err)
+				lastNote = "Killmail sync deferred: game client unavailable"
+				continue
+			}
+			log.Printf("ERROR killmail list_kill_reports (%s, %s): %v", kind, class, err)
+			s.reportCollectionError("killmail", "list_kill_reports_failed", err.Error(), map[string]any{
+				"kind":          kind,
+				"failure_class": class,
+			})
 			lastNote = "Killmail sync deferred: " + err.Error()
 			continue
 		}
@@ -1021,7 +1057,9 @@ func (s *Syncer) syncKillmails(ctx context.Context, charName string) string {
 
 	s.mu.Lock()
 	s.status.KillmailsSynced += submitted
-	s.status.UnmappedKills = unmapped
+	if !anyFailed || len(unmapped) > 0 {
+		s.status.UnmappedKills = unmapped
+	}
 	switch {
 	case lastNote != "":
 		s.status.KillmailNote = lastNote

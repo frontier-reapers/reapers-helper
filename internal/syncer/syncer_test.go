@@ -37,6 +37,7 @@ type fakeGhost struct {
 	infoByID   map[string]*ghost.SystemMapInfo
 	infoErr    error
 	kills      map[string]any
+	killsErr   error
 	messages   map[string]any
 	callErr    error
 	calls      []string
@@ -107,6 +108,9 @@ func (g *fakeGhost) GetMapInfo(_ context.Context, _ string, solarSystemID string
 }
 
 func (g *fakeGhost) ListKillReports(context.Context, string, string) (map[string]any, error) {
+	if g.killsErr != nil {
+		return nil, g.killsErr
+	}
 	return g.kills, nil
 }
 
@@ -745,4 +749,119 @@ func TestSyncerPushesMiningLogsOnceAndReportsFailures(t *testing.T) {
 	if len(gh.calls) != 0 {
 		t.Fatalf("list_game_messages must not run without industry:write, calls=%v", gh.calls)
 	}
+}
+
+func TestSyncerKillReportListingClassificationAndRecovery(t *testing.T) {
+	type capturedErr struct {
+		category string
+		code     string
+		summary  string
+		detail   map[string]any
+	}
+	validKills := map[string]any{
+		"reports": []any{
+			map[string]any{
+				"kill_id":  "km-recover-1",
+				"raw_text": "2026.06.03 14:27:45\nVictim: A\nDestroyed: B\nSystem: SYS|001\nDamage Taken: 1\nInvolved parties:\nName: C (laid the final blow)\nDamage Done: 1\nDestroyed items:\n(none)\nDropped items:\n(none)",
+			},
+		},
+	}
+
+	newHarness := func(gh *fakeGhost, ar *fakeArsenal) (*Syncer, *[]capturedErr) {
+		var errs []capturedErr
+		s := New(Options{
+			ProcChecker:         &fakeProc{running: true},
+			Ghost:               gh,
+			Arsenal:             ar,
+			Scopes:              fakeScopes{"killboard:write": true},
+			PollInterval:        30 * time.Second,
+			ClientCheckInterval: 10 * time.Second,
+			OnCollectionError: func(category, errorCode, summary string, detail map[string]any) {
+				errs = append(errs, capturedErr{category: category, code: errorCode, summary: summary, detail: detail})
+			},
+		})
+		s.SetAuthenticated(true, "Reaper One")
+		return s, &errs
+	}
+
+	t.Run("parent cancellation exits quietly without diagnostics", func(t *testing.T) {
+		gh := &fakeGhost{
+			clients:  []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+			killsErr: context.Canceled,
+		}
+		ar := &fakeArsenal{}
+		s, errs := newHarness(gh, ar)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		s.syncKillmails(ctx, "Reaper One")
+		if len(*errs) != 0 {
+			t.Fatalf("expected 0 diagnostics on parent cancellation, got %+v", *errs)
+		}
+		if ar.createdKm != 0 {
+			t.Fatalf("expected 0 submitted kills, got %d", ar.createdKm)
+		}
+	})
+
+	t.Run("pipe timeout, per-call deadline, and unclassified exit classify cleanly and recover on later tick", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			err       error
+			wantClass string
+		}{
+			{"pipe timeout", &ghost.ProtocolError{Code: "pipe_error", Reason: "timeout"}, "pipe_timeout"},
+			{"per-call deadline", context.DeadlineExceeded, "call_deadline_exceeded"},
+			{"unclassified exit", errors.New("ghostprotocol call-json failed: exit status 1"), "command_error"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				gh := &fakeGhost{
+					clients:  []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+					kills:    validKills,
+					killsErr: tc.err,
+				}
+				ar := &fakeArsenal{}
+				s, errs := newHarness(gh, ar)
+
+				st := s.SyncOnce(context.Background())
+				if st.KillmailsSynced != 0 || ar.createdKm != 0 || !strings.Contains(st.KillmailNote, "deferred") {
+					t.Fatalf("expected deferred killmail sync without false success, got st=%+v created=%d", st, ar.createdKm)
+				}
+				if len(*errs) == 0 {
+					t.Fatalf("expected staged diagnostic for %s", tc.name)
+				}
+				for _, e := range *errs {
+					if e.code != "list_kill_reports_failed" || e.detail["failure_class"] != tc.wantClass {
+						t.Fatalf("unexpected diagnostic for %s: %+v", tc.name, e)
+					}
+				}
+
+				// Recovery tick submits the pending kill once; a second healthy tick deduplicates it.
+				gh.killsErr = nil
+				st = s.SyncOnce(context.Background())
+				if st.KillmailsSynced != 1 || ar.createdKm != 1 || st.KillmailNote != "" {
+					t.Fatalf("expected 1 submitted kill after recovery, got st=%+v created=%d", st, ar.createdKm)
+				}
+				s.SyncOnce(context.Background())
+				if ar.createdKm != 1 {
+					t.Fatalf("expected deduplicated killmail submission, got %d", ar.createdKm)
+				}
+			})
+		}
+	})
+
+	t.Run("confirmed unavailable client defers quietly without staging malformed diagnostic", func(t *testing.T) {
+		gh := &fakeGhost{
+			clients:  []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+			killsErr: &ghost.ProtocolError{Code: "no_client", Reason: "not_running"},
+		}
+		ar := &fakeArsenal{}
+		s, errs := newHarness(gh, ar)
+		st := s.SyncOnce(context.Background())
+		if len(*errs) != 0 {
+			t.Fatalf("expected 0 diagnostics for unavailable client, got %+v", *errs)
+		}
+		if !strings.Contains(st.KillmailNote, "unavailable") {
+			t.Fatalf("expected unavailable note, got %q", st.KillmailNote)
+		}
+	})
 }
