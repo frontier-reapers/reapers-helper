@@ -240,6 +240,59 @@ func TestClientStructuredPipeTimeoutError(t *testing.T) {
 	})
 }
 
+func TestClientStructuredUnknownSystemError(t *testing.T) {
+	t.Run("live unknown_system envelope on stderr", func(t *testing.T) {
+		payload := `{"code":-32000,"data":{"code":"game_error","detail":{"reason":"unknown_system","solar_system_id":30019790}},"message":"The map shows nothing for that solar system: you have not visited it"}`
+		runner := stubRunner{fn: func(_ string, _ []string, _ []string, _ []byte) ([]byte, []byte, error) {
+			return nil, []byte(payload), errors.New("exit status 1")
+		}}
+		c := NewClient(ResolvedCLI{Path: "/mock/gp", Exists: true}, "", "", runner)
+		_, err := c.GetSystemMap(context.Background(), "Reaper One", "30019790")
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !IsUnknownSystem(err) {
+			t.Fatalf("expected IsUnknownSystem(err)=true, got false (err=%v)", err)
+		}
+		if IsPipeTimeout(err) {
+			t.Fatalf("expected IsPipeTimeout(err)=false, got true (err=%v)", err)
+		}
+		var pe *ProtocolError
+		if !errors.As(err, &pe) || pe.Code != "game_error" || pe.Reason != "unknown_system" {
+			t.Fatalf("expected ProtocolError{game_error, unknown_system}, got %#v", pe)
+		}
+	})
+
+	t.Run("other game_error reason is not unknown_system", func(t *testing.T) {
+		payload := `{"code":-32000,"data":{"code":"game_error","detail":{"reason":"no_ship"}},"message":"You have no ship: it was destroyed or never boarded"}`
+		runner := stubRunner{fn: func(_ string, _ []string, _ []string, _ []byte) ([]byte, []byte, error) {
+			return nil, []byte(payload), errors.New("exit status 1")
+		}}
+		c := NewClient(ResolvedCLI{Path: "/mock/gp", Exists: true}, "", "", runner)
+		_, err := c.GetSystemMap(context.Background(), "Reaper One", "30019790")
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if IsUnknownSystem(err) {
+			t.Fatalf("expected IsUnknownSystem(err)=false for no_ship, got true (err=%v)", err)
+		}
+	})
+
+	t.Run("unstructured text mentioning game_error and unknown_system is not matched", func(t *testing.T) {
+		runner := stubRunner{fn: func(_ string, _ []string, _ []string, _ []byte) ([]byte, []byte, error) {
+			return nil, []byte("game_error: unknown_system"), errors.New("exit status 1")
+		}}
+		c := NewClient(ResolvedCLI{Path: "/mock/gp", Exists: true}, "", "", runner)
+		_, err := c.GetSystemMap(context.Background(), "Reaper One", "30019790")
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if IsUnknownSystem(err) {
+			t.Fatalf("expected IsUnknownSystem(err)=false for unstructured text, got true (err=%v)", err)
+		}
+	})
+}
+
 func TestListVisibleShipsClientUnavailableClassification(t *testing.T) {
 	_, err := ListVisibleShips(context.Background(), stubCaller{
 		err: &ProtocolError{Code: "client_not_found", Reason: "not_running"},

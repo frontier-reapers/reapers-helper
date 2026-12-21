@@ -20,6 +20,7 @@ import (
 	"github.com/frontier-reapers/reapers-helper/internal/ghost"
 	"github.com/frontier-reapers/reapers-helper/internal/killmail"
 	"github.com/frontier-reapers/reapers-helper/internal/mininglog"
+	"github.com/frontier-reapers/reapers-helper/internal/telemetry"
 )
 
 // Default failure-handling parameters for GhostProtocol / sync backoff and circuit breaking.
@@ -147,7 +148,9 @@ type Syncer struct {
 	preferredChar     string
 	lastSyncAttempt   time.Time
 	nextRetryAt       time.Time
-	surveyTimeout     surveyTimeoutIncident
+	surveyTimeout     *telemetry.PipeTimeoutGate
+	killmailTimeout   *telemetry.PipeTimeoutGate
+	miningTimeout     *telemetry.PipeTimeoutGate
 	knownSystemsBySid map[string]string // solar_system_id -> Reapers Arsenal system record id
 	knownSystemsByNm  map[string]string // system name -> Reapers Arsenal system record id
 	knownConns        map[string]bool
@@ -201,7 +204,7 @@ func New(opts Options) *Syncer {
 		}
 	}
 	cli := opts.Ghost.CLI()
-	return &Syncer{
+	s := &Syncer{
 		proc:                   opts.ProcChecker,
 		ghost:                  opts.Ghost,
 		arsenal:                opts.Arsenal,
@@ -234,6 +237,10 @@ func New(opts Options) *Syncer {
 		triggerCh:         make(chan struct{}, 1),
 		retryCh:           make(chan struct{}, 1),
 	}
+	s.surveyTimeout = s.newPipeTimeoutGate("location", "survey_sync_failed", "survey")
+	s.killmailTimeout = s.newPipeTimeoutGate("killmail", "list_kill_reports_failed", "killmail listing")
+	s.miningTimeout = s.newPipeTimeoutGate("mining", "list_game_messages_failed", "mining listing")
+	return s
 }
 
 // Status returns a copy of the latest syncer status.
@@ -260,7 +267,7 @@ func (s *Syncer) SetAuthenticated(auth bool, preferredCharacter string) {
 		s.status.ActiveWorldName = ""
 		s.status.ActiveWorldVersion = 0
 		s.status.LastError = ""
-		s.resetSurveyTimeoutLocked()
+		s.clearAllPipeTimeouts()
 	}
 	st := s.copyStatusLocked()
 	s.mu.Unlock()
@@ -302,7 +309,7 @@ func (s *Syncer) SetPaused(paused bool) {
 	s.mu.Lock()
 	s.status.Paused = paused
 	if paused {
-		s.resetSurveyTimeoutLocked()
+		s.clearAllPipeTimeouts()
 	}
 	st := s.copyStatusLocked()
 	s.mu.Unlock()
@@ -444,7 +451,7 @@ func (s *Syncer) TriggerNow() {
 
 // Run executes the low-frequency background loop until ctx is cancelled.
 func (s *Syncer) Run(ctx context.Context) {
-	defer s.clearSurveyTimeoutIncident()
+	defer s.clearAllPipeTimeouts()
 	s.step(ctx, stepScheduled)
 	ticker := time.NewTicker(s.checkInterval)
 	defer ticker.Stop()
@@ -562,7 +569,7 @@ func (s *Syncer) step(ctx context.Context, mode stepMode) {
 		s.status.SelectedPaired = false
 		s.status.ClientSameLocation = false
 		s.status.Syncing = false
-		s.resetSurveyTimeoutLocked()
+		s.clearAllPipeTimeouts()
 		if !s.status.CircuitOpen {
 			s.resetBackoffLocked()
 			s.status.LastSyncMessage = "Idle (EVE Frontier client not detected)"
@@ -601,7 +608,7 @@ func (s *Syncer) step(ctx context.Context, mode stepMode) {
 		shouldSync = false
 	}
 	if !eligibleToSync {
-		s.resetSurveyTimeoutLocked()
+		s.clearAllPipeTimeouts()
 		if s.status.ConsecutiveFailures > 0 {
 			s.recordSuccessLocked()
 		}
@@ -651,7 +658,7 @@ func (s *Syncer) step(ctx context.Context, mode stepMode) {
 	s.mu.Unlock()
 	s.emit(st)
 	s.signalRetryUpdate()
-	s.maybeStageSurveyTimeout()
+	s.maybeStagePipeTimeouts()
 }
 
 func (s *Syncer) reconcileSelectedLocked(clients []ghost.GameClient) {
@@ -843,6 +850,7 @@ func (s *Syncer) syncMapData(ctx context.Context, charName string) (string, erro
 			isHere bool
 		}
 		var targets []surveyTarget
+		ghostTargets := 0
 		for _, entry := range allEntries {
 			if entry.ID == "" {
 				continue
@@ -853,12 +861,18 @@ func (s *Syncer) syncMapData(ctx context.Context, charName string) (string, erro
 			}
 			isHere := entry.ID == known.Here.ID
 			if !isHere {
+				if !entry.Visited && entry.Region == "" {
+					continue
+				}
 				s.mu.Lock()
 				prevVisited, alreadySurveyed := s.surveyedNeighbors[recID]
 				s.mu.Unlock()
 				if alreadySurveyed && (!entry.Visited || prevVisited) {
 					continue
 				}
+			}
+			if isHere || entry.Visited {
+				ghostTargets++
 			}
 			targets = append(targets, surveyTarget{entry: entry, recID: recID, isHere: isHere})
 		}
@@ -875,19 +889,19 @@ func (s *Syncer) syncMapData(ctx context.Context, charName string) (string, erro
 				s.mu.Unlock()
 				s.emit(st)
 			}
-			fetchMapInfo := target.isHere || target.entry.Visited
-			ok, boundary, isPipeTimeout, err := s.syncSystemSurvey(ctx, fence, charName, target.entry, target.recID, fetchMapInfo)
+			fetchSystemDetail := target.isHere || target.entry.Visited
+			res, err := s.syncSystemSurvey(ctx, fence, charName, target.entry, target.recID, fetchSystemDetail)
 			if err != nil {
 				if ctx.Err() != nil {
 					return "", ctx.Err()
 				}
 				log.Printf("ERROR survey (%s / %s): %v", target.entry.Name, target.recID, err)
-				if isPipeTimeout {
-					s.recordSurveyPipeTimeout()
+				if res.isPipeTimeout {
+					s.surveyTimeout.Record()
 				} else {
-					class := classifySurveyError(ctx, boundary, err)
+					class := classifySurveyError(ctx, res.boundary, err)
 					s.reportCollectionError("location", "survey_sync_failed", err.Error(), map[string]any{
-						"boundary":      boundary,
+						"boundary":      res.boundary,
 						"failure_class": class,
 					})
 				}
@@ -895,19 +909,23 @@ func (s *Syncer) syncMapData(ctx context.Context, charName string) (string, erro
 					return "", err
 				}
 				consecutiveSurveyErrs++
-				if consecutiveSurveyErrs >= 2 || len(targets) == 1 {
+				if consecutiveSurveyErrs >= 2 || len(targets) == 1 || (res.boundary == "ghostprotocol" && ghostTargets == 1) {
 					return "", err
 				}
 				continue
 			}
-			s.clearSurveyTimeoutIncident()
-			consecutiveSurveyErrs = 0
+			if res.ghostSucceeded {
+				s.surveyTimeout.Clear()
+			}
+			if fetchSystemDetail {
+				consecutiveSurveyErrs = 0
+			}
 			if !target.isHere {
 				s.mu.Lock()
 				s.surveyedNeighbors[target.recID] = target.entry.Visited
 				s.mu.Unlock()
 			}
-			if ok {
+			if res.submitted {
 				newSurveys++
 				s.mu.Lock()
 				s.status.SurveysSynced++
@@ -922,6 +940,13 @@ func (s *Syncer) syncMapData(ctx context.Context, charName string) (string, erro
 		return fmt.Sprintf("Map up to date (%s)", known.Here.Name), nil
 	}
 	return fmt.Sprintf("Synced +%d systems, +%d surveys, +%d gates", newSystems, newSurveys, newConns), nil
+}
+
+type surveyOutcome struct {
+	submitted      bool
+	ghostSucceeded bool
+	boundary       string
+	isPipeTimeout  bool
 }
 
 func classifySurveyError(ctx context.Context, boundary string, err error) string {
@@ -941,23 +966,49 @@ func (s *Syncer) syncSystemSurvey(
 	charName string,
 	entry ghost.KnownSystem,
 	recordID string,
-	fetchMapInfo bool,
-) (bool, string, bool, error) {
-	smap, mapErr := s.ghost.GetSystemMap(ctx, charName, entry.ID)
-	if mapErr != nil {
-		log.Printf("WARN ghost.GetSystemMap (%s): %v", entry.ID, mapErr)
-	}
+	fetchSystemDetail bool,
+) (surveyOutcome, error) {
+	var smap *ghost.SystemMapData
 	var info *ghost.SystemMapInfo
-	var infoErr error
-	if fetchMapInfo {
+	ghostSucceeded := false
+	if fetchSystemDetail {
+		var mapErr, infoErr error
+		smap, mapErr = s.ghost.GetSystemMap(ctx, charName, entry.ID)
+		if mapErr != nil {
+			if ghost.IsUnknownSystem(mapErr) {
+				log.Printf("INFO ghost.GetSystemMap (%s) unknown_system: %v", entry.ID, mapErr)
+			} else {
+				log.Printf("WARN ghost.GetSystemMap (%s): %v", entry.ID, mapErr)
+			}
+		}
 		info, infoErr = s.ghost.GetMapInfo(ctx, charName, entry.ID)
 		if infoErr != nil {
-			log.Printf("WARN ghost.GetMapInfo (%s): %v", entry.ID, infoErr)
+			if ghost.IsUnknownSystem(infoErr) {
+				log.Printf("INFO ghost.GetMapInfo (%s) unknown_system: %v", entry.ID, infoErr)
+			} else {
+				log.Printf("WARN ghost.GetMapInfo (%s): %v", entry.ID, infoErr)
+			}
 		}
-	}
-	if mapErr != nil && (!fetchMapInfo || infoErr != nil) {
-		isPipeTimeout := ghost.IsPipeTimeout(mapErr) && (!fetchMapInfo || ghost.IsPipeTimeout(infoErr))
-		return false, "ghostprotocol", isPipeTimeout, fmt.Errorf("ghostprotocol survey %s: %w", entry.Name, mapErr)
+		mapFatal := mapErr != nil && !ghost.IsUnknownSystem(mapErr)
+		infoFatal := infoErr != nil && !ghost.IsUnknownSystem(infoErr)
+		switch {
+		case mapFatal && infoFatal:
+			return surveyOutcome{
+				boundary:      "ghostprotocol",
+				isPipeTimeout: ghost.IsPipeTimeout(mapErr) && ghost.IsPipeTimeout(infoErr),
+			}, fmt.Errorf("ghostprotocol survey %s: %w", entry.Name, mapErr)
+		case mapFatal && infoErr != nil:
+			return surveyOutcome{
+				boundary:      "ghostprotocol",
+				isPipeTimeout: ghost.IsPipeTimeout(mapErr),
+			}, fmt.Errorf("ghostprotocol survey %s: %w", entry.Name, mapErr)
+		case infoFatal && mapErr != nil:
+			return surveyOutcome{
+				boundary:      "ghostprotocol",
+				isPipeTimeout: ghost.IsPipeTimeout(infoErr),
+			}, fmt.Errorf("ghostprotocol survey %s: %w", entry.Name, infoErr)
+		}
+		ghostSucceeded = mapErr == nil || infoErr == nil
 	}
 
 	req := arsenal.SystemSurveyRequest{}
@@ -989,7 +1040,7 @@ func (s *Syncer) syncSystemSurvey(
 		}
 	}
 	if !hasField {
-		return false, "", false, nil
+		return surveyOutcome{ghostSucceeded: ghostSucceeded}, nil
 	}
 
 	sigBytes, _ := json.Marshal(req)
@@ -998,17 +1049,17 @@ func (s *Syncer) syncSystemSurvey(
 	prev := s.surveyedHashes[recordID]
 	s.mu.Unlock()
 	if prev == sig {
-		return false, "", false, nil
+		return surveyOutcome{ghostSucceeded: ghostSucceeded}, nil
 	}
 
 	idem := deterministicKey("survey", fence.WorldID, []string{recordID, sig})
 	if err := s.arsenal.SubmitSystemSurvey(ctx, fence, recordID, req, idem); err != nil {
-		return false, "arsenal", false, fmt.Errorf("survey %s (%s): %w", entry.Name, entry.ID, err)
+		return surveyOutcome{boundary: "arsenal"}, fmt.Errorf("survey %s (%s): %w", entry.Name, entry.ID, err)
 	}
 	s.mu.Lock()
 	s.surveyedHashes[recordID] = sig
 	s.mu.Unlock()
-	return true, "", false, nil
+	return surveyOutcome{submitted: true, ghostSucceeded: ghostSucceeded}, nil
 }
 
 // classifyGhostCommandError distinguishes parent cancellation from structured
@@ -1035,6 +1086,7 @@ func (s *Syncer) syncKillmails(ctx context.Context, charName string) string {
 	var lastNote string
 	var unmapped []killmail.Unmapped
 	anyFailed := false
+	pipeTimedOut := false
 
 	for _, kind := range []string{"kills", "losses"} {
 		if ctx.Err() != nil {
@@ -1053,6 +1105,11 @@ func (s *Syncer) syncKillmails(ctx context.Context, charName string) string {
 				continue
 			}
 			log.Printf("ERROR killmail list_kill_reports (%s, %s): %v", kind, class, err)
+			if class == "pipe_timeout" {
+				pipeTimedOut = true
+				lastNote = "Killmail sync deferred: " + err.Error()
+				continue
+			}
 			s.reportCollectionError("killmail", "list_kill_reports_failed", err.Error(), map[string]any{
 				"kind":          kind,
 				"failure_class": class,
@@ -1071,6 +1128,11 @@ func (s *Syncer) syncKillmails(ctx context.Context, charName string) string {
 		if note != "" {
 			lastNote = note
 		}
+	}
+	if pipeTimedOut {
+		s.killmailTimeout.Record()
+	} else {
+		s.killmailTimeout.Clear()
 	}
 
 	s.mu.Lock()
@@ -1155,17 +1217,25 @@ func (s *Syncer) syncMining(ctx context.Context, charName string) string {
 			return ""
 		}
 		if class == "client_unavailable" {
+			s.miningTimeout.Clear()
 			log.Printf("INFO mining list_game_messages unavailable: %v", err)
 			s.setMiningNote("Mining sync deferred: game client unavailable")
 			return ""
 		}
 		log.Printf("ERROR mining list_game_messages (%s): %v", class, err)
+		if class == "pipe_timeout" {
+			s.miningTimeout.Record()
+			s.setMiningNote("Mining sync deferred: " + err.Error())
+			return ""
+		}
+		s.miningTimeout.Clear()
 		s.reportCollectionError("mining", "list_game_messages_failed", err.Error(), map[string]any{
 			"failure_class": class,
 		})
 		s.setMiningNote("Mining sync deferred: " + err.Error())
 		return ""
 	}
+	s.miningTimeout.Clear()
 	s.mu.Lock()
 	since := s.miningSince
 	system := s.status.CurrentSystemName

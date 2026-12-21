@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -874,4 +875,214 @@ func TestPresenceReporterInvalidTokenCharacterDenialAndPayloadStripping(t *testi
 	if st := rep.Status(); st.State != "online" || len(st.Proximity) != 1 || st.LastError != "" {
 		t.Fatalf("expected recovery after reauthorization, got %+v", st)
 	}
+}
+
+type fakeTestTimer struct {
+	clock   *fakeTestClock
+	dueAt   time.Time
+	fn      func()
+	stopped bool
+	fired   bool
+}
+
+func (t *fakeTestTimer) Stop() bool {
+	t.clock.mu.Lock()
+	defer t.clock.mu.Unlock()
+	wasActive := !t.stopped && !t.fired
+	t.stopped = true
+	return wasActive
+}
+
+type fakeTestClock struct {
+	mu     sync.Mutex
+	now    time.Time
+	timers []*fakeTestTimer
+}
+
+func newFakeTestClock(start time.Time) *fakeTestClock {
+	return &fakeTestClock{now: start}
+}
+
+func (c *fakeTestClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeTestClock) AfterFunc(d time.Duration, fn func()) Timer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	t := &fakeTestTimer{clock: c, dueAt: c.now.Add(d), fn: fn}
+	c.timers = append(c.timers, t)
+	return t
+}
+
+func (c *fakeTestClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	target := c.now.Add(d)
+	for {
+		var next *fakeTestTimer
+		for _, t := range c.timers {
+			if t.stopped || t.fired || t.dueAt.After(target) {
+				continue
+			}
+			if next == nil || t.dueAt.Before(next.dueAt) {
+				next = t
+			}
+		}
+		if next == nil {
+			c.now = target
+			c.mu.Unlock()
+			return
+		}
+		c.now = next.dueAt
+		next.fired = true
+		fn := next.fn
+		c.mu.Unlock()
+		fn()
+		c.mu.Lock()
+	}
+}
+
+func (c *fakeTestClock) ActiveTimers() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, t := range c.timers {
+		if !t.stopped && !t.fired {
+			n++
+		}
+	}
+	return n
+}
+
+func TestPresenceListShipsPipeTimeoutGatedBehind15MinuteIncident(t *testing.T) {
+	timeoutErr := func() error {
+		return &ghost.ProtocolError{
+			Code:   "pipe_error",
+			Reason: "timeout",
+			Err:    errors.New(`ghostprotocol [--character PilotAlpha --program reapers-helper call-json] failed: {"data":{"code":"pipe_error","detail":{"pid":4242,"reason":"timeout"}},"message":"no reply"}`),
+		}
+	}
+
+	newHarness := func() (*PresenceReporter, *dynamicShips, *LocalSnapshot, *fakeTestClock, *ErrorReporter) {
+		clk := newFakeTestClock(time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC))
+		snap := &LocalSnapshot{
+			ClientRunning:     true,
+			SameLocationCLI:   true,
+			SelectedCharacter: "PilotAlpha",
+			SelectedPaired:    true,
+			CurrentSystemID:   "30019794",
+			CurrentSystemName: "J51|221",
+		}
+		ships := &dynamicShips{
+			ships: []ghost.VisibleShip{{PilotID: "222", PilotName: "Zulu", DistanceM: 4200}},
+		}
+		errRep := NewErrorReporter(ErrorReporterOptions{
+			Sink:     &fakeErrorSink{},
+			Redactor: NewRedactor("PilotAlpha"),
+			Scopes:   fakeScopes{allow: map[string]bool{"telemetry:write": true}},
+			Now:      clk.Now,
+		})
+		errRep.SetAuthenticated(true)
+		rep := NewPresenceReporter(PresenceOptions{
+			Target:        &fakeTarget{proximity: []arsenal.ProximityPilot{{CharacterID: "c2", CharacterName: "Zulu", SolarSystemID: "30019794"}}},
+			Scopes:        fakeScopes{allow: map[string]bool{"telemetry:write": true, "proximity:read": true}},
+			Ships:         ships,
+			Errors:        errRep,
+			Snapshot:      func() LocalSnapshot { return *snap },
+			HelperVersion: "0.2.6",
+			Now:           clk.Now,
+			AfterFunc:     clk.AfterFunc,
+		})
+		rep.SetAccount(true, true, true)
+		return rep, ships, snap, clk, errRep
+	}
+
+	t.Run("transient timeout recovers without staging", func(t *testing.T) {
+		rep, ships, _, clk, errRep := newHarness()
+		ships.err = timeoutErr()
+
+		rep.Step(context.Background())
+		if len(errRep.Pending()) != 0 || clk.ActiveTimers() != 1 {
+			t.Fatalf("expected 0 pending reports and 1 timer, got pending=%+v timers=%d", errRep.Pending(), clk.ActiveTimers())
+		}
+
+		clk.Advance(5 * time.Minute)
+		ships.err = nil
+		rep.Step(context.Background())
+		if clk.ActiveTimers() != 0 {
+			t.Fatalf("expected timer cancelled on recovery, got %d", clk.ActiveTimers())
+		}
+		clk.Advance(20 * time.Minute)
+		if len(errRep.Pending()) != 0 {
+			t.Fatalf("expected 0 staged reports after recovery, got %+v", errRep.Pending())
+		}
+	})
+
+	t.Run("persistent timeout stages one redacted report at 15m", func(t *testing.T) {
+		rep, ships, _, clk, errRep := newHarness()
+		ships.err = timeoutErr()
+
+		rep.Step(context.Background())
+		clk.Advance(14*time.Minute + 59*time.Second)
+		rep.Step(context.Background())
+		if len(errRep.Pending()) != 0 {
+			t.Fatalf("expected 0 staged reports before 15m boundary, got %+v", errRep.Pending())
+		}
+
+		clk.Advance(1 * time.Second)
+		pending := errRep.Pending()
+		if len(pending) != 1 {
+			t.Fatalf("expected 1 staged report at 15m boundary, got %+v", pending)
+		}
+		p := pending[0]
+		if p.Category != "location" || p.ErrorCode != "list_ships_failed" || p.Detail["failure_class"] != "pipe_error:timeout" || p.Detail["elapsed_seconds"] != 900 || p.Detail["failed_attempts"] != 2 {
+			t.Fatalf("unexpected staged list_ships report: %+v", p)
+		}
+		for _, forbidden := range []string{"PilotAlpha", "4242", "--character", "--program"} {
+			if strings.Contains(p.Summary, forbidden) {
+				t.Fatalf("staged list_ships summary leaked %q: %q", forbidden, p.Summary)
+			}
+		}
+	})
+
+	t.Run("pause status, game close, and logout cancel active timer", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			action func(rep *PresenceReporter, snap *LocalSnapshot)
+		}{
+			{"pause status", func(rep *PresenceReporter, _ *LocalSnapshot) { rep.Pause(context.Background(), time.Hour) }},
+			{"game close", func(_ *PresenceReporter, snap *LocalSnapshot) { snap.ClientRunning = false }},
+			{"logout", func(rep *PresenceReporter, _ *LocalSnapshot) { rep.SetAccount(false, false, false) }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rep, ships, snap, clk, errRep := newHarness()
+				ships.err = timeoutErr()
+
+				rep.Step(context.Background())
+				if clk.ActiveTimers() != 1 {
+					t.Fatalf("expected 1 active timer, got %d", clk.ActiveTimers())
+				}
+				tc.action(rep, snap)
+				clk.Advance(20 * time.Minute)
+				if clk.ActiveTimers() != 0 || len(errRep.Pending()) != 0 {
+					t.Fatalf("expected timer cancelled and 0 staged reports after %s, timers=%d pending=%+v", tc.name, clk.ActiveTimers(), errRep.Pending())
+				}
+			})
+		}
+	})
+
+	t.Run("non-timeout error still stages immediately", func(t *testing.T) {
+		rep, ships, _, clk, errRep := newHarness()
+		ships.err = errors.New("ghostprotocol call-json failed: exit status 1")
+
+		rep.Step(context.Background())
+		if clk.ActiveTimers() != 0 {
+			t.Fatalf("expected no timer for non-timeout error, got %d", clk.ActiveTimers())
+		}
+		if pending := errRep.Pending(); len(pending) != 1 || pending[0].ErrorCode != "list_ships_failed" {
+			t.Fatalf("expected immediate list_ships_failed report, got %+v", pending)
+		}
+	})
 }

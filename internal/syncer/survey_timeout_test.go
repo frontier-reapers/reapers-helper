@@ -617,3 +617,110 @@ func TestSurveyDeadlineBoundaryClassificationAndParentCancellation(t *testing.T)
 		}
 	})
 }
+
+func TestSyncerPipeTimeoutGatesAreIndependentAndClearTogetherOnLifecycleEvents(t *testing.T) {
+	newAllScopesHarness := func() (*Syncer, *fakeProc, *fakeGhost, *fakeClock, *telemetry.ErrorReporter) {
+		clk := newFakeClock(time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC))
+		proc := &fakeProc{running: true}
+		infest := 2
+		planets := 4
+		gh := &fakeGhost{
+			clients: []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+			known:   &ghost.KnownSystemsResult{Here: ghost.KnownSystem{ID: "30000001", Name: "SYS|001", Region: "RegA"}},
+			smap:    &ghost.SystemMapData{SolarSystemID: "30000001", InfestationIndex: &infest},
+			info:    &ghost.SystemMapInfo{SpectralClass: "K", PlanetCount: &planets},
+		}
+		ar := &fakeArsenal{
+			systems: []arsenal.GraphSystem{{ID: "rec-1", SolarSystemID: "30000001", Name: "SYS|001"}},
+		}
+		reporter := telemetry.NewErrorReporter(telemetry.ErrorReporterOptions{
+			Sink:          &fakeErrorSink{},
+			Redactor:      telemetry.NewRedactor("Reaper One"),
+			Scopes:        fakeScopes{"telemetry:write": true},
+			HelperVersion: "1.2.3",
+			Platform:      "linux",
+			Now:           clk.Now,
+		})
+		reporter.SetAuthenticated(true)
+		s := New(Options{
+			ProcChecker:            proc,
+			Ghost:                  gh,
+			Arsenal:                ar,
+			Scopes:                 fakeScopes{"map:read": true, "map:write": true, "killboard:write": true, "industry:write": true},
+			MaxConsecutiveFailures: 5,
+			Now:                    clk.Now,
+			AfterFunc:              clk.AfterFunc,
+			OnCollectionError: func(category, errorCode, summary string, detail map[string]any) {
+				reporter.Report(telemetry.ErrorReport{
+					Category:  category,
+					ErrorCode: errorCode,
+					Summary:   summary,
+					Detail:    detail,
+				})
+			},
+		})
+		s.SetAuthenticated(true, "Reaper One")
+		return s, proc, gh, clk, reporter
+	}
+
+	t.Run("survey success does not clear active killmail or mining timeout incidents", func(t *testing.T) {
+		s, _, gh, clk, reporter := newAllScopesHarness()
+		gh.killsErr = syntheticPipeTimeoutErr()
+		gh.callErr = syntheticPipeTimeoutErr()
+
+		s.SyncOnce(context.Background())
+		if clk.ActiveTimers() != 2 {
+			t.Fatalf("expected 2 independent timers (killmail + mining), got %d", clk.ActiveTimers())
+		}
+
+		// Survey continues succeeding at +5m; killmail and mining timers must keep running.
+		clk.Advance(5 * time.Minute)
+		s.SyncOnce(context.Background())
+		if clk.ActiveTimers() != 2 {
+			t.Fatalf("expected killmail + mining timers unaffected by survey success, got %d", clk.ActiveTimers())
+		}
+
+		clk.Advance(10 * time.Minute)
+		pending := reporter.Pending()
+		if len(pending) != 2 {
+			t.Fatalf("expected 2 staged reports at 15m, got %+v", pending)
+		}
+		codes := map[string]bool{}
+		for _, p := range pending {
+			codes[p.ErrorCode] = true
+		}
+		if !codes["list_kill_reports_failed"] || !codes["list_game_messages_failed"] {
+			t.Fatalf("expected both killmail and mining timeout reports, got %+v", pending)
+		}
+	})
+
+	t.Run("pause sync, game close, and logout cancel all active syncer timers", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			action func(s *Syncer, proc *fakeProc)
+		}{
+			{"pause sync", func(s *Syncer, _ *fakeProc) { s.SetPaused(true) }},
+			{"game close", func(s *Syncer, proc *fakeProc) { proc.running = false; s.SyncOnce(context.Background()) }},
+			{"logout", func(s *Syncer, _ *fakeProc) { s.SetAuthenticated(false, "") }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				s, proc, gh, clk, reporter := newAllScopesHarness()
+				gh.killsErr = syntheticPipeTimeoutErr()
+				gh.callErr = syntheticPipeTimeoutErr()
+
+				s.SyncOnce(context.Background())
+				if clk.ActiveTimers() != 2 {
+					t.Fatalf("expected 2 active timers, got %d", clk.ActiveTimers())
+				}
+				tc.action(s, proc)
+				if clk.ActiveTimers() != 0 {
+					t.Fatalf("expected all timers cancelled on %s, got %d", tc.name, clk.ActiveTimers())
+				}
+				clk.Advance(20 * time.Minute)
+				if len(reporter.Pending()) != 0 {
+					t.Fatalf("expected 0 staged reports after %s, got %+v", tc.name, reporter.Pending())
+				}
+			})
+		}
+	})
+}
