@@ -551,3 +551,44 @@ func TestSurveyPipeTimeoutNewIncidentAfterPreviousEndsRespectsDedupe(t *testing.
 		t.Fatalf("expected incident 3 after dedupe window to stage, got %d", len(reporter.Pending()))
 	}
 }
+
+func TestSurveyDeadlineBoundaryClassificationAndParentCancellation(t *testing.T) {
+	t.Run("parent cancellation exits quietly without staging survey_sync_failed", func(t *testing.T) {
+		s, _, gh, _, _, reporter, _ := newSurveyTimeoutHarness(5)
+		gh.mapErr = context.Canceled
+		gh.infoErr = context.Canceled
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		s.SyncOnce(ctx)
+		if pending := reporter.Pending(); len(pending) != 0 {
+			t.Fatalf("expected 0 staged reports on parent cancellation, got %+v", pending)
+		}
+	})
+
+	t.Run("ghostprotocol per-call deadline records ghostprotocol boundary and call_deadline_exceeded", func(t *testing.T) {
+		s, _, gh, _, _, reporter, _ := newSurveyTimeoutHarness(5)
+		gh.mapErr = context.DeadlineExceeded
+		gh.infoErr = context.DeadlineExceeded
+		s.SyncOnce(context.Background())
+		pending := reporter.Pending()
+		if len(pending) != 1 {
+			t.Fatalf("expected 1 staged report, got %d", len(pending))
+		}
+		if pending[0].Detail["boundary"] != "ghostprotocol" || pending[0].Detail["failure_class"] != "call_deadline_exceeded" {
+			t.Fatalf("unexpected ghostprotocol deadline detail: %#v", pending[0].Detail)
+		}
+	})
+
+	t.Run("arsenal request deadline records arsenal boundary and arsenal_deadline_exceeded", func(t *testing.T) {
+		s, _, _, ar, _, reporter, _ := newSurveyTimeoutHarness(5)
+		ar.surveyErr = context.DeadlineExceeded
+		s.SyncOnce(context.Background())
+		pending := reporter.Pending()
+		if len(pending) != 1 {
+			t.Fatalf("expected 1 staged report, got %d", len(pending))
+		}
+		if pending[0].Detail["boundary"] != "arsenal" || pending[0].Detail["failure_class"] != "arsenal_deadline_exceeded" {
+			t.Fatalf("unexpected arsenal deadline detail: %#v", pending[0].Detail)
+		}
+	})
+}

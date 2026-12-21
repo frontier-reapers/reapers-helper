@@ -876,13 +876,20 @@ func (s *Syncer) syncMapData(ctx context.Context, charName string) (string, erro
 				s.emit(st)
 			}
 			fetchMapInfo := target.isHere || target.entry.Visited
-			ok, isPipeTimeout, err := s.syncSystemSurvey(ctx, fence, charName, target.entry, target.recID, fetchMapInfo)
+			ok, boundary, isPipeTimeout, err := s.syncSystemSurvey(ctx, fence, charName, target.entry, target.recID, fetchMapInfo)
 			if err != nil {
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
 				log.Printf("ERROR survey (%s / %s): %v", target.entry.Name, target.recID, err)
 				if isPipeTimeout {
 					s.recordSurveyPipeTimeout()
 				} else {
-					s.reportCollectionError("location", "survey_sync_failed", err.Error(), nil)
+					class := classifySurveyError(ctx, boundary, err)
+					s.reportCollectionError("location", "survey_sync_failed", err.Error(), map[string]any{
+						"boundary":      boundary,
+						"failure_class": class,
+					})
 				}
 				if arsenal.IsWorldChanged(err) {
 					return "", err
@@ -917,6 +924,17 @@ func (s *Syncer) syncMapData(ctx context.Context, charName string) (string, erro
 	return fmt.Sprintf("Synced +%d systems, +%d surveys, +%d gates", newSystems, newSurveys, newConns), nil
 }
 
+func classifySurveyError(ctx context.Context, boundary string, err error) string {
+	if boundary == "arsenal" {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "arsenal_deadline_exceeded"
+		}
+		return "arsenal_error"
+	}
+	class, _ := classifyGhostCommandError(ctx, err)
+	return class
+}
+
 func (s *Syncer) syncSystemSurvey(
 	ctx context.Context,
 	fence arsenal.WorldFence,
@@ -924,7 +942,7 @@ func (s *Syncer) syncSystemSurvey(
 	entry ghost.KnownSystem,
 	recordID string,
 	fetchMapInfo bool,
-) (bool, bool, error) {
+) (bool, string, bool, error) {
 	smap, mapErr := s.ghost.GetSystemMap(ctx, charName, entry.ID)
 	if mapErr != nil {
 		log.Printf("WARN ghost.GetSystemMap (%s): %v", entry.ID, mapErr)
@@ -939,7 +957,7 @@ func (s *Syncer) syncSystemSurvey(
 	}
 	if mapErr != nil && (!fetchMapInfo || infoErr != nil) {
 		isPipeTimeout := ghost.IsPipeTimeout(mapErr) && (!fetchMapInfo || ghost.IsPipeTimeout(infoErr))
-		return false, isPipeTimeout, fmt.Errorf("ghostprotocol survey %s: %w", entry.Name, mapErr)
+		return false, "ghostprotocol", isPipeTimeout, fmt.Errorf("ghostprotocol survey %s: %w", entry.Name, mapErr)
 	}
 
 	req := arsenal.SystemSurveyRequest{}
@@ -971,7 +989,7 @@ func (s *Syncer) syncSystemSurvey(
 		}
 	}
 	if !hasField {
-		return false, false, nil
+		return false, "", false, nil
 	}
 
 	sigBytes, _ := json.Marshal(req)
@@ -980,17 +998,17 @@ func (s *Syncer) syncSystemSurvey(
 	prev := s.surveyedHashes[recordID]
 	s.mu.Unlock()
 	if prev == sig {
-		return false, false, nil
+		return false, "", false, nil
 	}
 
 	idem := deterministicKey("survey", fence.WorldID, []string{recordID, sig})
 	if err := s.arsenal.SubmitSystemSurvey(ctx, fence, recordID, req, idem); err != nil {
-		return false, false, fmt.Errorf("survey %s (%s): %w", entry.Name, entry.ID, err)
+		return false, "arsenal", false, fmt.Errorf("survey %s (%s): %w", entry.Name, entry.ID, err)
 	}
 	s.mu.Lock()
 	s.surveyedHashes[recordID] = sig
 	s.mu.Unlock()
-	return true, false, nil
+	return true, "", false, nil
 }
 
 // classifyGhostCommandError distinguishes parent cancellation from structured
