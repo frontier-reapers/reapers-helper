@@ -514,9 +514,19 @@ func (p *PresenceReporter) recordFailure(err error, now time.Time) {
 		p.errors.Report(ErrorReport{
 			Category:  "presence",
 			ErrorCode: "presence_update_failed",
-			Summary:   err.Error(),
+			Summary:   presenceErrorSummary(err),
 		})
 	}
+}
+
+func presenceErrorSummary(err error) string {
+	var apiErr *arsenal.APIError
+	if errors.As(err, &apiErr) && apiErr.RequestBody != "" {
+		sanitized := *apiErr
+		sanitized.RequestBody = ""
+		return sanitized.Error()
+	}
+	return err.Error()
 }
 
 func (p *PresenceReporter) recordAccessDenied(err error, now time.Time) {

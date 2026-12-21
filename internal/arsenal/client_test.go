@@ -375,3 +375,69 @@ func TestTelemetryClientEndpoints(t *testing.T) {
 		t.Fatalf("ReportCollectionError err=%v body=%+v", err, gotError)
 	}
 }
+
+func TestIsCharacterAccessDeniedInvalidToken(t *testing.T) {
+	cases := []struct {
+		name     string
+		body     string
+		wantDesc string
+		wantDeny bool
+	}{
+		{
+			name:     "revoked character access",
+			body:     `{"error":"invalid_token","error_description":"Character access is not currently authorized"}`,
+			wantDesc: "Character access is not currently authorized",
+			wantDeny: true,
+		},
+		{
+			name:     "expired access token remains refreshable",
+			body:     `{"error":"invalid_token","error_description":"Invalid or expired access token"}`,
+			wantDesc: "Invalid or expired access token",
+			wantDeny: false,
+		},
+		{
+			name:     "invalid_token without description remains refreshable",
+			body:     `{"error":"invalid_token"}`,
+			wantDesc: "",
+			wantDeny: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			c := NewClient(srv.URL, staticToken("tok-123"), srv.Client())
+			_, err := c.ReportPresence(context.Background(), PresenceReportRequest{
+				Status:          "online",
+				SolarSystemID:   "30019794",
+				SolarSystemName: "J51|221",
+			})
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("expected *APIError, got %v", err)
+			}
+			if apiErr.Code != "invalid_token" || apiErr.Description != tc.wantDesc {
+				t.Fatalf("APIError code/description = (%q, %q), want (%q, %q)", apiErr.Code, apiErr.Description, "invalid_token", tc.wantDesc)
+			}
+			if got := IsCharacterAccessDenied(err); got != tc.wantDeny {
+				t.Fatalf("IsCharacterAccessDenied() = %v, want %v (err=%v)", got, tc.wantDeny, err)
+			}
+		})
+	}
+
+	// Fallback: direct APIError construction with Raw JSON and empty Description.
+	rawErr := &APIError{
+		StatusCode: http.StatusUnauthorized,
+		Code:       "invalid_token",
+		Raw:        `{"error":"invalid_token","error_description":"Character access is not currently authorized"}`,
+	}
+	if !IsCharacterAccessDenied(rawErr) {
+		t.Fatal("expected IsCharacterAccessDenied to inspect error_description from Raw when Description is empty")
+	}
+}

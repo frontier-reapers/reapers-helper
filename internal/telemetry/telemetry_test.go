@@ -781,3 +781,97 @@ func TestPresenceReporterHandlesRevokedCharacterAccessAndRecoversAfterReauth(t *
 		t.Fatalf("expected clean recovery after reauthorization, got %+v", st)
 	}
 }
+
+func TestPresenceReporterInvalidTokenCharacterDenialAndPayloadStripping(t *testing.T) {
+	now := time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)
+	snap := LocalSnapshot{
+		ClientRunning:     true,
+		SameLocationCLI:   true,
+		SelectedCharacter: "PilotAlpha",
+		SelectedPaired:    true,
+		CurrentSystemID:   "30019794",
+		CurrentSystemName: "J51|221",
+	}
+	target := &fakeTarget{
+		proximity: []arsenal.ProximityPilot{{CharacterID: "c2", CharacterName: "Zulu", SolarSystemID: "30019794"}},
+	}
+	errRep := NewErrorReporter(ErrorReporterOptions{
+		Sink:   &fakeErrorSink{},
+		Scopes: fakeScopes{allow: map[string]bool{"telemetry:write": true}},
+		Now:    func() time.Time { return now },
+	})
+	errRep.SetAuthenticated(true)
+
+	rep := NewPresenceReporter(PresenceOptions{
+		Target:        target,
+		Scopes:        fakeScopes{allow: map[string]bool{"telemetry:write": true, "proximity:read": true}},
+		Errors:        errRep,
+		Snapshot:      func() LocalSnapshot { return snap },
+		HelperVersion: "0.2.3",
+		Now:           func() time.Time { return now },
+	})
+	rep.SetAccount(true, true, true)
+
+	// 1. Transient invalid_token (expired) stays transient and strips RequestBody from summary.
+	target.err = &arsenal.APIError{
+		StatusCode:  401,
+		Code:        "invalid_token",
+		Description: "Invalid or expired access token",
+		Raw:         `{"error":"invalid_token","error_description":"Invalid or expired access token"}`,
+		Method:      "PUT",
+		Path:        "/api/telemetry/presence",
+		RequestBody: `{"status":"online","solarSystemId":"30019794","solarSystemName":"J51|221"}`,
+	}
+	rep.Step(context.Background())
+	if st := rep.Status(); st.ConsecutiveFailures != 1 {
+		t.Fatalf("expected expired invalid_token to record transient failure, got %+v", st)
+	}
+	pending := errRep.Pending()
+	if len(pending) != 1 || pending[0].ErrorCode != "presence_update_failed" {
+		t.Fatalf("expected 1 staged presence_update_failed report, got %+v", pending)
+	}
+	if strings.Contains(pending[0].Summary, "(payload:") || strings.Contains(pending[0].Summary, "30019794") || strings.Contains(pending[0].Summary, "J51|221") {
+		t.Fatalf("presence_update_failed summary leaked request payload: %q", pending[0].Summary)
+	}
+	errRep.IgnorePending(pending[0].ID)
+
+	// 2. Authoritative 401 invalid_token with character-not-authorized description fails closed without staging an error.
+	now = now.Add(6 * time.Minute)
+	target.err = &arsenal.APIError{
+		StatusCode:  401,
+		Code:        "invalid_token",
+		Description: "Character access is not currently authorized",
+		Raw:         `{"error":"invalid_token","error_description":"Character access is not currently authorized"}`,
+		Method:      "PUT",
+		Path:        "/api/telemetry/presence",
+		RequestBody: `{"status":"online","solarSystemId":"30019794","solarSystemName":"J51|221"}`,
+	}
+	rep.Step(context.Background())
+	callsAfterDenial := len(target.presenceCalls)
+	st := rep.Status()
+	if st.State != "offline" || len(st.Proximity) != 0 {
+		t.Fatalf("expected fail-closed offline with cleared proximity, got %+v", st)
+	}
+	if len(errRep.Pending()) != 0 {
+		t.Fatalf("revoked character access must not stage presence_update_failed, got %+v", errRep.Pending())
+	}
+	if strings.Contains(st.LastError, "30019794") || strings.Contains(st.LastError, "J51|221") || !strings.Contains(strings.ToLower(st.LastError), "reconnect") {
+		t.Fatalf("unexpected LastError after denial: %q", st.LastError)
+	}
+
+	// Subsequent ticks must not retry while denied.
+	now = now.Add(10 * time.Minute)
+	rep.Step(context.Background())
+	if len(target.presenceCalls) != callsAfterDenial {
+		t.Fatalf("expected no further ReportPresence calls while denied: %d -> %d", callsAfterDenial, len(target.presenceCalls))
+	}
+
+	// Recovery after SetAccount resumes presence cleanly.
+	target.err = nil
+	rep.SetAccount(true, true, true)
+	now = now.Add(1 * time.Minute)
+	rep.Step(context.Background())
+	if st := rep.Status(); st.State != "online" || len(st.Proximity) != 1 || st.LastError != "" {
+		t.Fatalf("expected recovery after reauthorization, got %+v", st)
+	}
+}

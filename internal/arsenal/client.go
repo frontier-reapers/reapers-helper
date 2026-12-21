@@ -29,6 +29,7 @@ const (
 type APIError struct {
 	StatusCode  int
 	Code        string
+	Description string
 	Raw         string
 	Method      string
 	Path        string
@@ -98,9 +99,28 @@ func IsCharacterAccessDenied(err error) bool {
 		switch code {
 		case "invalid_grant", "token_revoked", "grant_revoked", "character_revoked":
 			return true
+		case "invalid_token":
+			return strings.EqualFold(apiErrorDescription(apiErr), "character access is not currently authorized")
 		}
 	}
 	return false
+}
+
+func apiErrorDescription(apiErr *APIError) string {
+	if desc := strings.TrimSpace(apiErr.Description); desc != "" {
+		return desc
+	}
+	raw := strings.TrimSpace(apiErr.Raw)
+	if raw == "" || raw[0] != '{' {
+		return ""
+	}
+	var errEnv struct {
+		ErrorDescription string `json:"error_description"`
+	}
+	if err := json.Unmarshal([]byte(raw), &errEnv); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(errEnv.ErrorDescription)
 }
 
 // IsWorldChanged reports whether the error is a 409 world_changed conflict.
@@ -677,12 +697,14 @@ func (c *Client) doJSON(ctx context.Context, method, path string, extraHeaders m
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var errEnv struct {
-			Error string `json:"error"`
+			Error            string `json:"error"`
+			ErrorDescription string `json:"error_description"`
 		}
 		_ = json.Unmarshal(raw, &errEnv)
 		return &APIError{
 			StatusCode:  resp.StatusCode,
 			Code:        errEnv.Error,
+			Description: errEnv.ErrorDescription,
 			Raw:         strings.TrimSpace(string(raw)),
 			Method:      method,
 			Path:        path,
