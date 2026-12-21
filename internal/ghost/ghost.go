@@ -75,6 +75,17 @@ func IsPipeTimeout(err error) bool {
 		strings.EqualFold(strings.TrimSpace(pe.Reason), "timeout")
 }
 
+// IsUnknownSystem reports whether err is a structured GhostProtocol game_error
+// with reason unknown_system (e.g. querying a system the character has not visited).
+func IsUnknownSystem(err error) bool {
+	var pe *ProtocolError
+	if !errors.As(err, &pe) {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(pe.Code), "game_error") &&
+		strings.EqualFold(strings.TrimSpace(pe.Reason), "unknown_system")
+}
+
 // IsClientUnavailable reports whether err is a confirmed GhostProtocol missing/unavailable
 // game client error, using ErrClientUnavailable or structured ProtocolError fields rather
 // than inferring from a generic CLI exit status.

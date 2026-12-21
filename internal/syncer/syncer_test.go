@@ -30,12 +30,14 @@ type fakeGhost struct {
 	listErr    error
 	known      *ghost.KnownSystemsResult
 	knownErr   error
-	smap       *ghost.SystemMapData
-	smapByID   map[string]*ghost.SystemMapData
-	mapErr     error
-	info       *ghost.SystemMapInfo
-	infoByID   map[string]*ghost.SystemMapInfo
-	infoErr    error
+	smap        *ghost.SystemMapData
+	smapByID    map[string]*ghost.SystemMapData
+	mapErr      error
+	mapErrByID  map[string]error
+	info        *ghost.SystemMapInfo
+	infoByID    map[string]*ghost.SystemMapInfo
+	infoErr     error
+	infoErrByID map[string]error
 	kills      map[string]any
 	killsErr   error
 	messages   map[string]any
@@ -83,6 +85,11 @@ func (g *fakeGhost) GetSystemMap(_ context.Context, _ string, solarSystemID stri
 	if g.mapErr != nil {
 		return nil, g.mapErr
 	}
+	if g.mapErrByID != nil {
+		if err, ok := g.mapErrByID[solarSystemID]; ok {
+			return nil, err
+		}
+	}
 	if g.smapByID != nil {
 		if v, ok := g.smapByID[solarSystemID]; ok {
 			return v, nil
@@ -98,6 +105,11 @@ func (g *fakeGhost) GetMapInfo(_ context.Context, _ string, solarSystemID string
 	g.infoCalls[solarSystemID]++
 	if g.infoErr != nil {
 		return nil, g.infoErr
+	}
+	if g.infoErrByID != nil {
+		if err, ok := g.infoErrByID[solarSystemID]; ok {
+			return nil, err
+		}
 	}
 	if g.infoByID != nil {
 		if v, ok := g.infoByID[solarSystemID]; ok {
@@ -287,7 +299,8 @@ func TestSyncerSurveysSurroundingSystemsAndCachesNeighbors(t *testing.T) {
 	s.SetAuthenticated(true, "Reaper One")
 
 	// First sync queries and submits surveys for Here + both surrounding systems.
-	// GetMapInfo is skipped for the unvisited neighbor (30000002).
+	// GetSystemMap and GetMapInfo are skipped for the unvisited neighbor (30000002);
+	// its region-only survey is still submitted.
 	st := s.SyncOnce(context.Background())
 	if st.SystemsSynced != 3 || st.SurveysSynced != 3 {
 		t.Fatalf("first sync = sys:%d surv:%d, want 3/3", st.SystemsSynced, st.SurveysSynced)
@@ -295,8 +308,8 @@ func TestSyncerSurveysSurroundingSystemsAndCachesNeighbors(t *testing.T) {
 	if gh.mapCalls["30000001"] != 1 || gh.infoCalls["30000001"] != 1 {
 		t.Fatalf("expected 1 map/info call for Here, got map=%d info=%d", gh.mapCalls["30000001"], gh.infoCalls["30000001"])
 	}
-	if gh.mapCalls["30000002"] != 1 || gh.infoCalls["30000002"] != 0 {
-		t.Fatalf("expected 1 map / 0 info calls for unvisited neighbor, got map=%d info=%d", gh.mapCalls["30000002"], gh.infoCalls["30000002"])
+	if gh.mapCalls["30000002"] != 0 || gh.infoCalls["30000002"] != 0 {
+		t.Fatalf("expected 0 map / 0 info calls for unvisited neighbor, got map=%d info=%d", gh.mapCalls["30000002"], gh.infoCalls["30000002"])
 	}
 	if gh.mapCalls["30000003"] != 1 || gh.infoCalls["30000003"] != 1 {
 		t.Fatalf("expected 1 map/info call for visited neighbor, got map=%d info=%d", gh.mapCalls["30000003"], gh.infoCalls["30000003"])
@@ -304,20 +317,20 @@ func TestSyncerSurveysSurroundingSystemsAndCachesNeighbors(t *testing.T) {
 
 	// Second sync refreshes Here only, skipping already-surveyed neighbors.
 	s.SyncOnce(context.Background())
-	if gh.mapCalls["30000001"] != 2 || gh.mapCalls["30000002"] != 1 || gh.mapCalls["30000003"] != 1 {
+	if gh.mapCalls["30000001"] != 2 || gh.mapCalls["30000002"] != 0 || gh.mapCalls["30000003"] != 1 {
 		t.Fatalf("unexpected second sync mapCalls: %+v", gh.mapCalls)
 	}
 	if ar.createdSurv != 3 {
 		t.Fatalf("createdSurv = %d, want 3 (deduped)", ar.createdSurv)
 	}
 
-	// When an unvisited neighbor becomes visited, it is re-queried (including GetMapInfo) and its richer survey is submitted.
+	// When an unvisited neighbor becomes visited, it is queried (including GetSystemMap and GetMapInfo) and its richer survey is submitted.
 	planets2 := 6
 	gh.known.Systems[0].Visited = true
 	gh.infoByID["30000002"] = &ghost.SystemMapInfo{SpectralClass: "M", PlanetCount: &planets2}
 	st = s.SyncOnce(context.Background())
-	if gh.mapCalls["30000002"] != 2 || gh.infoCalls["30000002"] != 1 {
-		t.Fatalf("expected newly visited neighbor to be re-queried with GetMapInfo, got map=%d info=%d", gh.mapCalls["30000002"], gh.infoCalls["30000002"])
+	if gh.mapCalls["30000002"] != 1 || gh.infoCalls["30000002"] != 1 {
+		t.Fatalf("expected newly visited neighbor to be queried with GetSystemMap and GetMapInfo, got map=%d info=%d", gh.mapCalls["30000002"], gh.infoCalls["30000002"])
 	}
 	if st.SurveysSynced != 4 || ar.createdSurv != 4 {
 		t.Fatalf("expected +1 updated survey for newly visited neighbor, got status=%d created=%d", st.SurveysSynced, ar.createdSurv)
@@ -492,9 +505,9 @@ func TestSyncerPerformSyncAndSurveyFailuresTripCircuitAndBypassPollInterval(t *t
 		known: &ghost.KnownSystemsResult{
 			Here: ghost.KnownSystem{ID: "30000001", Name: "SYS|001"},
 			Systems: []ghost.KnownSystem{
-				{ID: "30000002", Name: "SYS|002"},
-				{ID: "30000003", Name: "SYS|003"},
-				{ID: "30000004", Name: "SYS|004"},
+				{ID: "30000002", Name: "SYS|002", Visited: true},
+				{ID: "30000003", Name: "SYS|003", Visited: true},
+				{ID: "30000004", Name: "SYS|004", Visited: true},
 			},
 		},
 		mapErr:  errors.New("ghostprotocol call-json failed"),
@@ -802,13 +815,12 @@ func TestSyncerKillReportListingClassificationAndRecovery(t *testing.T) {
 		}
 	})
 
-	t.Run("pipe timeout, per-call deadline, and unclassified exit classify cleanly and recover on later tick", func(t *testing.T) {
+	t.Run("per-call deadline and unclassified exit report immediately and recover on later tick", func(t *testing.T) {
 		cases := []struct {
 			name      string
 			err       error
 			wantClass string
 		}{
-			{"pipe timeout", &ghost.ProtocolError{Code: "pipe_error", Reason: "timeout"}, "pipe_timeout"},
 			{"per-call deadline", context.DeadlineExceeded, "call_deadline_exceeded"},
 			{"unclassified exit", errors.New("ghostprotocol call-json failed: exit status 1"), "command_error"},
 		}
@@ -846,6 +858,73 @@ func TestSyncerKillReportListingClassificationAndRecovery(t *testing.T) {
 					t.Fatalf("expected deduplicated killmail submission, got %d", ar.createdKm)
 				}
 			})
+		}
+	})
+
+	t.Run("pipe timeout is gated behind 15m incident and cancels on recovery", func(t *testing.T) {
+		clk := newFakeClock(time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC))
+		gh := &fakeGhost{
+			clients:  []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+			kills:    validKills,
+			killsErr: syntheticPipeTimeoutErr(),
+		}
+		ar := &fakeArsenal{}
+		var errs []capturedErr
+		s := New(Options{
+			ProcChecker:         &fakeProc{running: true},
+			Ghost:               gh,
+			Arsenal:             ar,
+			Scopes:              fakeScopes{"killboard:write": true},
+			PollInterval:        30 * time.Second,
+			ClientCheckInterval: 10 * time.Second,
+			Now:                 clk.Now,
+			AfterFunc:           clk.AfterFunc,
+			OnCollectionError: func(category, errorCode, summary string, detail map[string]any) {
+				errs = append(errs, capturedErr{category: category, code: errorCode, summary: summary, detail: detail})
+			},
+		})
+		s.SetAuthenticated(true, "Reaper One")
+
+		st := s.SyncOnce(context.Background())
+		if st.KillmailsSynced != 0 || ar.createdKm != 0 || !strings.Contains(st.KillmailNote, "deferred") {
+			t.Fatalf("expected deferred killmail sync, got st=%+v created=%d", st, ar.createdKm)
+		}
+		if len(errs) != 0 || clk.ActiveTimers() != 1 {
+			t.Fatalf("expected 0 immediate diagnostics and 1 timer, got errs=%+v timers=%d", errs, clk.ActiveTimers())
+		}
+
+		// Recovery before 15m submits pending kill and cancels timer without staging.
+		clk.Advance(5 * time.Minute)
+		gh.killsErr = nil
+		st = s.SyncOnce(context.Background())
+		if st.KillmailsSynced != 1 || ar.createdKm != 1 || st.KillmailNote != "" {
+			t.Fatalf("expected 1 submitted kill after recovery, got st=%+v created=%d", st, ar.createdKm)
+		}
+		clk.Advance(20 * time.Minute)
+		if len(errs) != 0 || clk.ActiveTimers() != 0 {
+			t.Fatalf("expected timer cancelled on recovery with 0 diagnostics, got errs=%+v timers=%d", errs, clk.ActiveTimers())
+		}
+
+		// Persistent pipe timeout across 15m stages exactly one redacted report.
+		gh.killsErr = syntheticPipeTimeoutErr()
+		s.SyncOnce(context.Background())
+		clk.Advance(14*time.Minute + 59*time.Second)
+		s.SyncOnce(context.Background())
+		if len(errs) != 0 {
+			t.Fatalf("expected 0 diagnostics before 15m boundary, got %+v", errs)
+		}
+		clk.Advance(1 * time.Second)
+		if len(errs) != 1 {
+			t.Fatalf("expected 1 staged diagnostic at 15m, got %+v", errs)
+		}
+		e := errs[0]
+		if e.category != "killmail" || e.code != "list_kill_reports_failed" || e.detail["failure_class"] != "pipe_error:timeout" || e.detail["failed_attempts"] != 2 || e.detail["elapsed_seconds"] != 900 {
+			t.Fatalf("unexpected staged killmail timeout diagnostic: %+v", e)
+		}
+		for _, forbidden := range []string{"Reaper One", "4242", "--character", "--program"} {
+			if strings.Contains(e.summary, forbidden) {
+				t.Fatalf("staged killmail summary leaked %q: %q", forbidden, e.summary)
+			}
 		}
 	})
 
@@ -908,13 +987,12 @@ func TestSyncerMiningListingClassificationAndRecovery(t *testing.T) {
 		}
 	})
 
-	t.Run("pipe timeout, per-call deadline, and unexpected failure preserve pending mining for recovery", func(t *testing.T) {
+	t.Run("per-call deadline and unexpected failure report immediately and preserve pending mining", func(t *testing.T) {
 		cases := []struct {
 			name      string
 			err       error
 			wantClass string
 		}{
-			{"pipe timeout", &ghost.ProtocolError{Code: "pipe_error", Reason: "timeout"}, "pipe_timeout"},
 			{"per-call deadline", context.DeadlineExceeded, "call_deadline_exceeded"},
 			{"unexpected failure", errors.New("ghostprotocol call-json failed: exit status 1"), "command_error"},
 		}
@@ -943,6 +1021,83 @@ func TestSyncerMiningListingClassificationAndRecovery(t *testing.T) {
 					t.Fatalf("expected 1 submitted mining cycle on recovery, got st=%+v logs=%v", st, ar.miningLogs)
 				}
 			})
+		}
+	})
+
+	t.Run("pipe timeout is gated behind 15m incident and cancels on recovery", func(t *testing.T) {
+		clk := newFakeClock(time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC))
+		gh := &fakeGhost{
+			clients:  []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+			messages: sampleMessages,
+			callErr:  syntheticPipeTimeoutErr(),
+		}
+		ar := &fakeArsenal{}
+		var errs []struct {
+			category string
+			code     string
+			summary  string
+			detail   map[string]any
+		}
+		s := New(Options{
+			ProcChecker:         &fakeProc{running: true},
+			Ghost:               gh,
+			Arsenal:             ar,
+			Scopes:              fakeScopes{"industry:write": true},
+			PollInterval:        30 * time.Second,
+			ClientCheckInterval: 10 * time.Second,
+			Now:                 clk.Now,
+			AfterFunc:           clk.AfterFunc,
+			OnCollectionError: func(category, errorCode, summary string, detail map[string]any) {
+				errs = append(errs, struct {
+					category string
+					code     string
+					summary  string
+					detail   map[string]any
+				}{category: category, code: errorCode, summary: summary, detail: detail})
+			},
+		})
+		s.SetAuthenticated(true, "Reaper One")
+
+		st := s.SyncOnce(context.Background())
+		if st.MiningSynced != 0 || len(ar.miningLogs) != 0 || !strings.Contains(st.MiningNote, "deferred") {
+			t.Fatalf("expected deferred mining sync, got st=%+v logs=%v", st, ar.miningLogs)
+		}
+		if len(errs) != 0 || clk.ActiveTimers() != 1 {
+			t.Fatalf("expected 0 immediate diagnostics and 1 timer, got errs=%+v timers=%d", errs, clk.ActiveTimers())
+		}
+
+		// Recovery before 15m submits pending mining and cancels timer.
+		clk.Advance(5 * time.Minute)
+		gh.callErr = nil
+		st = s.SyncOnce(context.Background())
+		if st.MiningSynced != 1 || len(ar.miningLogs) != 1 || st.MiningNote != "" {
+			t.Fatalf("expected 1 submitted mining cycle on recovery, got st=%+v logs=%v", st, ar.miningLogs)
+		}
+		clk.Advance(20 * time.Minute)
+		if len(errs) != 0 || clk.ActiveTimers() != 0 {
+			t.Fatalf("expected timer cancelled on recovery with 0 diagnostics, got errs=%+v timers=%d", errs, clk.ActiveTimers())
+		}
+
+		// Persistent pipe timeout across 15m stages exactly one redacted report.
+		gh.callErr = syntheticPipeTimeoutErr()
+		s.SyncOnce(context.Background())
+		clk.Advance(14*time.Minute + 59*time.Second)
+		s.SyncOnce(context.Background())
+		if len(errs) != 0 {
+			t.Fatalf("expected 0 diagnostics before 15m boundary, got %+v", errs)
+		}
+		clk.Advance(1 * time.Second)
+		if len(errs) != 1 {
+			t.Fatalf("expected 1 staged diagnostic at 15m, got %+v", errs)
+		}
+		e := errs[0]
+		if e.category != "mining" || e.code != "list_game_messages_failed" || e.detail["failure_class"] != "pipe_error:timeout" || e.detail["failed_attempts"] != 2 || e.detail["elapsed_seconds"] != 900 {
+			t.Fatalf("unexpected staged mining timeout diagnostic: %+v", e)
+		}
+		for _, forbidden := range []string{"Reaper One", "4242", "--character", "--program"} {
+			if strings.Contains(e.summary, forbidden) {
+				t.Fatalf("staged mining summary leaked %q: %q", forbidden, e.summary)
+			}
 		}
 	})
 }
@@ -1034,6 +1189,7 @@ func TestSyncerClassifiesRealPipeTimeoutEnvelopeForKillmailAndMining(t *testing.
 		return nil, []byte(liveEnvelope), errors.New("exit status 1")
 	}}
 	gh := ghost.NewClient(ghost.ResolvedCLI{Path: "/mock/gp", Exists: true}, "", "", runner)
+	clk := newFakeClock(time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC))
 
 	type capturedErr struct {
 		category string
@@ -1048,24 +1204,178 @@ func TestSyncerClassifiesRealPipeTimeoutEnvelopeForKillmailAndMining(t *testing.
 		Scopes:              fakeScopes{"killboard:write": true, "industry:write": true},
 		PollInterval:        30 * time.Second,
 		ClientCheckInterval: 10 * time.Second,
+		Now:                 clk.Now,
+		AfterFunc:           clk.AfterFunc,
 		OnCollectionError: func(category, errorCode, _ string, detail map[string]any) {
 			errs = append(errs, capturedErr{category: category, code: errorCode, detail: detail})
 		},
 	})
 	s.SetAuthenticated(true, "Reaper One")
 
-	s.syncKillmails(context.Background(), "Reaper One")
-	s.syncMining(context.Background(), "Reaper One")
-
-	if len(errs) != 3 {
-		t.Fatalf("expected 3 diagnostics (kills, losses, mining), got %+v", errs)
+	s.SyncOnce(context.Background())
+	if len(errs) != 0 {
+		t.Fatalf("expected 0 immediate diagnostics for live pipe_timeout envelope, got %+v", errs)
 	}
+	clk.Advance(14*time.Minute + 59*time.Second)
+	if len(errs) != 0 {
+		t.Fatalf("expected 0 diagnostics before 15m boundary, got %+v", errs)
+	}
+	clk.Advance(1 * time.Second)
+	if len(errs) != 2 {
+		t.Fatalf("expected 2 diagnostics (killmail, mining) at 15m, got %+v", errs)
+	}
+	gotCodes := map[string]string{}
 	for _, e := range errs {
-		if e.detail["failure_class"] != "pipe_timeout" {
-			t.Fatalf("expected failure_class=pipe_timeout for %s/%s, got %#v", e.category, e.code, e.detail)
+		if e.detail["failure_class"] != "pipe_error:timeout" {
+			t.Fatalf("expected failure_class=pipe_error:timeout for %s/%s, got %#v", e.category, e.code, e.detail)
+		}
+		gotCodes[e.category] = e.code
+	}
+	if gotCodes["killmail"] != "list_kill_reports_failed" || gotCodes["mining"] != "list_game_messages_failed" {
+		t.Fatalf("unexpected error codes: %+v", gotCodes)
+	}
+}
+
+func TestSyncerSkipsUnvisitedDetailAndIgnoresUnknownSystemWithoutTrippingCircuit(t *testing.T) {
+	unknownErr := func(sid string) error {
+		return &ghost.ProtocolError{
+			Code:   "game_error",
+			Reason: "unknown_system",
+			Err:    errors.New(`ghostprotocol call-json failed: {"code":-32000,"data":{"code":"game_error","detail":{"reason":"unknown_system","solar_system_id":` + sid + `}},"message":"The map shows nothing for that solar system: you have not visited it"}`),
 		}
 	}
-	if errs[0].code != "list_kill_reports_failed" || errs[1].code != "list_kill_reports_failed" || errs[2].code != "list_game_messages_failed" {
-		t.Fatalf("unexpected error codes: %+v", errs)
-	}
+
+	t.Run("unvisited neighbors skip GhostProtocol detail calls and submit region only", func(t *testing.T) {
+		umbra := 1.0
+		planets := 4
+		gh := &fakeGhost{
+			clients: []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+			known: &ghost.KnownSystemsResult{
+				Here: ghost.KnownSystem{ID: "30019700", Name: "J51|221", Region: "RegA"},
+				Systems: []ghost.KnownSystem{
+					{ID: "30019798", Name: "Y9I|221", Region: "RegA", Visited: false},
+					{ID: "30019790", Name: "JSN|121", Region: "RegA", Visited: false},
+				},
+			},
+			smap: &ghost.SystemMapData{SolarSystemID: "30019700", CrudeUmbra: &umbra},
+			info: &ghost.SystemMapInfo{SpectralClass: "G", PlanetCount: &planets},
+			mapErrByID: map[string]error{
+				"30019798": unknownErr("30019798"),
+				"30019790": unknownErr("30019790"),
+			},
+		}
+		ar := &fakeArsenal{}
+		var errCount int
+		s := New(Options{
+			ProcChecker:            &fakeProc{running: true},
+			Ghost:                  gh,
+			Arsenal:                ar,
+			Scopes:                 fakeScopes{"map:read": true, "map:write": true},
+			MaxConsecutiveFailures: 2,
+			OnCollectionError: func(_, _, _ string, _ map[string]any) {
+				errCount++
+			},
+		})
+		s.SetAuthenticated(true, "Reaper One")
+
+		for i := 0; i < 3; i++ {
+			st := s.SyncOnce(context.Background())
+			if st.CircuitOpen || st.ConsecutiveFailures != 0 || st.LastError != "" {
+				t.Fatalf("sync %d unexpectedly failed: %+v", i+1, st)
+			}
+		}
+		if gh.mapCalls["30019798"] != 0 || gh.mapCalls["30019790"] != 0 || gh.infoCalls["30019798"] != 0 || gh.infoCalls["30019790"] != 0 {
+			t.Fatalf("expected 0 GhostProtocol detail calls for unvisited neighbors, got map=%v info=%v", gh.mapCalls, gh.infoCalls)
+		}
+		if errCount != 0 {
+			t.Fatalf("expected 0 collection errors, got %d", errCount)
+		}
+		if ar.createdSurv != 3 {
+			t.Fatalf("expected 3 surveys submitted (Here + 2 region-only neighbors), got %d", ar.createdSurv)
+		}
+	})
+
+	t.Run("unknown_system on visited-flagged neighbor is non-fatal", func(t *testing.T) {
+		umbra := 1.0
+		planets := 4
+		gh := &fakeGhost{
+			clients: []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+			known: &ghost.KnownSystemsResult{
+				Here: ghost.KnownSystem{ID: "30019700", Name: "J51|221", Region: "RegA"},
+				Systems: []ghost.KnownSystem{
+					{ID: "30019798", Name: "Y9I|221", Region: "RegA", Visited: true},
+					{ID: "30019790", Name: "JSN|121", Region: "RegA", Visited: true},
+				},
+			},
+			smap: &ghost.SystemMapData{SolarSystemID: "30019700", CrudeUmbra: &umbra},
+			info: &ghost.SystemMapInfo{SpectralClass: "G", PlanetCount: &planets},
+			mapErrByID: map[string]error{
+				"30019798": unknownErr("30019798"),
+				"30019790": unknownErr("30019790"),
+			},
+			infoErrByID: map[string]error{
+				"30019798": unknownErr("30019798"),
+				"30019790": unknownErr("30019790"),
+			},
+		}
+		ar := &fakeArsenal{}
+		var errCount int
+		s := New(Options{
+			ProcChecker:            &fakeProc{running: true},
+			Ghost:                  gh,
+			Arsenal:                ar,
+			Scopes:                 fakeScopes{"map:read": true, "map:write": true},
+			MaxConsecutiveFailures: 2,
+			OnCollectionError: func(_, _, _ string, _ map[string]any) {
+				errCount++
+			},
+		})
+		s.SetAuthenticated(true, "Reaper One")
+
+		st := s.SyncOnce(context.Background())
+		if st.CircuitOpen || st.ConsecutiveFailures != 0 || st.LastError != "" {
+			t.Fatalf("expected non-fatal unknown_system, got %+v", st)
+		}
+		if errCount != 0 {
+			t.Fatalf("expected 0 collection errors for unknown_system, got %d", errCount)
+		}
+	})
+
+	t.Run("unvisited region-only neighbors do not mask Here GhostProtocol failure or clear timeout incident", func(t *testing.T) {
+		clk := newFakeClock(time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC))
+		gh := &fakeGhost{
+			clients: []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+			known: &ghost.KnownSystemsResult{
+				Here: ghost.KnownSystem{ID: "30019700", Name: "J51|221", Region: "RegA"},
+				Systems: []ghost.KnownSystem{
+					{ID: "30019798", Name: "Y9I|221", Region: "RegA", Visited: false},
+					{ID: "30019790", Name: "JSN|121", Region: "RegA", Visited: false},
+				},
+			},
+			mapErrByID: map[string]error{
+				"30019700": syntheticPipeTimeoutErr(),
+			},
+			infoErrByID: map[string]error{
+				"30019700": syntheticPipeTimeoutErr(),
+			},
+		}
+		s := New(Options{
+			ProcChecker:            &fakeProc{running: true},
+			Ghost:                  gh,
+			Arsenal:                &fakeArsenal{},
+			Scopes:                 fakeScopes{"map:read": true, "map:write": true},
+			MaxConsecutiveFailures: 5,
+			Now:                    clk.Now,
+			AfterFunc:              clk.AfterFunc,
+		})
+		s.SetAuthenticated(true, "Reaper One")
+
+		st := s.SyncOnce(context.Background())
+		if st.ConsecutiveFailures != 1 || st.LastError == "" {
+			t.Fatalf("expected Here pipe timeout to record failure, got %+v", st)
+		}
+		if clk.ActiveTimers() != 1 {
+			t.Fatalf("expected survey timeout incident timer to remain active, got %d", clk.ActiveTimers())
+		}
+	})
 }

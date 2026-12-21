@@ -3,6 +3,7 @@ package telemetry
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"sort"
 	"strings"
@@ -100,8 +101,10 @@ type PresenceOptions struct {
 	Paused             bool
 	PausedUntil        string
 	UpgradeDismissed   bool
-	OnStatus           func(Status)
-	Now                func() time.Time
+	OnStatus             func(Status)
+	Now                  func() time.Time
+	PipeTimeoutThreshold time.Duration
+	AfterFunc            func(d time.Duration, f func()) Timer
 }
 
 // PresenceReporter manages opt-in online/paused/offline reporting and same-system proximity
@@ -119,6 +122,7 @@ type PresenceReporter struct {
 	onStatus       func(Status)
 	now            func() time.Time
 	breaker        *Breaker
+	shipsTimeout   *PipeTimeoutGate
 
 	mu                 sync.Mutex
 	authenticated      bool
@@ -171,7 +175,7 @@ func NewPresenceReporter(opts PresenceOptions) *PresenceReporter {
 			warningAt = parsed
 		}
 	}
-	return &PresenceReporter{
+	p := &PresenceReporter{
 		target:             opts.Target,
 		scopes:             opts.Scopes,
 		ships:              opts.Ships,
@@ -190,6 +194,38 @@ func NewPresenceReporter(opts PresenceOptions) *PresenceReporter {
 		upgradeDismissed:   opts.UpgradeDismissed,
 		triggerCh:          make(chan struct{}, 1),
 	}
+	p.shipsTimeout = NewPipeTimeoutGate(PipeTimeoutGateOptions{
+		Threshold: opts.PipeTimeoutThreshold,
+		Now:       nowFn,
+		AfterFunc: opts.AfterFunc,
+		StillExpected: func() bool {
+			return p.shipsExpected()
+		},
+		OnStage: func(elapsed time.Duration, attempts int) {
+			if p.errors == nil {
+				return
+			}
+			breakerOpen := p.breaker.Snapshot().CircuitOpen
+			summary := fmt.Sprintf(
+				"GhostProtocol list_ships pipe_error (timeout) persisted for %s (%d failed attempts, presence breaker open=%t)",
+				elapsed.Truncate(time.Second),
+				attempts,
+				breakerOpen,
+			)
+			p.errors.Report(ErrorReport{
+				Category:  "location",
+				ErrorCode: "list_ships_failed",
+				Summary:   summary,
+				Detail: map[string]any{
+					"failure_class":         "pipe_error:timeout",
+					"elapsed_seconds":       int(elapsed / time.Second),
+					"failed_attempts":       attempts,
+					"presence_breaker_open": breakerOpen,
+				},
+			})
+		},
+	})
+	return p
 }
 
 // SetAccount updates authentication, eligibility, and server-recorded consent state.
@@ -210,6 +246,7 @@ func (p *PresenceReporter) SetAccount(auth, eligible, consented bool) {
 		p.cachedShipsChar = ""
 		p.lastShipsRead = time.Time{}
 		p.lastError = ""
+		p.shipsTimeout.Clear()
 	} else if wasDenied && eligible && consented {
 		p.accessDenied = false
 		p.lastError = ""
@@ -249,6 +286,7 @@ func (p *PresenceReporter) Pause(ctx context.Context, d time.Duration) (bool, st
 		p.pausedUntil = time.Time{}
 	}
 	p.proximity = nil
+	p.shipsTimeout.Clear()
 	pausedUntilStr := ""
 	var pausedUntilMS *int64
 	if !p.pausedUntil.IsZero() {
@@ -344,6 +382,7 @@ func (p *PresenceReporter) Status() Status {
 
 // Run executes the background presence loop until ctx is cancelled.
 func (p *PresenceReporter) Run(ctx context.Context) {
+	defer p.shipsTimeout.Clear()
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	p.Step(ctx)
@@ -392,10 +431,12 @@ func (p *PresenceReporter) Step(ctx context.Context) {
 	p.mu.Unlock()
 
 	if !auth || !hasScopes || !eligible || !consented || denied {
+		p.shipsTimeout.Clear()
 		p.emit(p.Status())
 		return
 	}
 	if paused {
+		p.shipsTimeout.Clear()
 		if !pauseAcked {
 			var pausedUntilMS *int64
 			if !pausedUntil.IsZero() {
@@ -421,6 +462,7 @@ func (p *PresenceReporter) Step(ctx context.Context) {
 		snap.CurrentSystemName != ""
 
 	if !shouldOnline {
+		p.shipsTimeout.Clear()
 		if prevState == "online" {
 			p.sendTransition(ctx, arsenal.PresenceReportRequest{Status: "offline", HelperVersion: p.helperVersion})
 		} else {
@@ -452,6 +494,7 @@ func (p *PresenceReporter) Step(ctx context.Context) {
 	p.breaker.RecordSuccess()
 
 	ships := p.loadShipsIfDue(ctx, snap.SelectedCharacter, now)
+	p.shipsTimeout.MaybeStage()
 	entries := mergeProximity(resp.Proximity, ships)
 
 	p.mu.Lock()
@@ -547,6 +590,7 @@ func (p *PresenceReporter) recordAccessDenied(err error, now time.Time) {
 	p.cachedShips = nil
 	p.cachedShipsChar = ""
 	p.lastShipsRead = time.Time{}
+	p.shipsTimeout.Clear()
 	switch code {
 	case "telemetry_consent_required":
 		p.consented = false
@@ -592,6 +636,7 @@ func (p *PresenceReporter) loadShipsIfDue(ctx context.Context, charName string, 
 			return nil
 		}
 		if ghost.IsClientUnavailable(err) {
+			p.shipsTimeout.Clear()
 			log.Printf("INFO telemetry list_ships unavailable: %v", err)
 			p.mu.Lock()
 			p.cachedShips = nil
@@ -600,6 +645,12 @@ func (p *PresenceReporter) loadShipsIfDue(ctx context.Context, charName string, 
 			p.mu.Unlock()
 			return nil
 		}
+		if ghost.IsPipeTimeout(err) {
+			log.Printf("WARN telemetry list_ships (pipe_timeout): %v", err)
+			p.shipsTimeout.Record()
+			return cached
+		}
+		p.shipsTimeout.Clear()
 		log.Printf("WARN telemetry list_ships: %v", err)
 		if p.errors != nil {
 			p.errors.Report(ErrorReport{
@@ -610,12 +661,30 @@ func (p *PresenceReporter) loadShipsIfDue(ctx context.Context, charName string, 
 		}
 		return cached
 	}
+	p.shipsTimeout.Clear()
 	p.mu.Lock()
 	p.cachedShips = ships
 	p.cachedShipsChar = charName
 	p.lastShipsRead = now
 	p.mu.Unlock()
 	return ships
+}
+
+func (p *PresenceReporter) shipsExpected() bool {
+	p.mu.Lock()
+	ok := p.authenticated && p.eligible && p.consented && !p.accessDenied && !p.paused && p.hasScopes()
+	snapFn := p.snapshotFn
+	p.mu.Unlock()
+	if !ok || snapFn == nil {
+		return false
+	}
+	snap := snapFn()
+	return snap.ClientRunning &&
+		snap.SameLocationCLI &&
+		snap.SelectedPaired &&
+		!snap.CharacterMismatch &&
+		snap.CurrentSystemID != "" &&
+		snap.CurrentSystemName != ""
 }
 
 func (p *PresenceReporter) hasScopes() bool {
