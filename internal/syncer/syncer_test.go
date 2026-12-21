@@ -946,3 +946,71 @@ func TestSyncerMiningListingClassificationAndRecovery(t *testing.T) {
 		}
 	})
 }
+
+func TestSyncerUnmappedKillReportWithoutFinalBlowDeduplicatesAndDoesNotBlockValidReports(t *testing.T) {
+	type capturedErr struct {
+		code    string
+		summary string
+		detail  map[string]any
+	}
+	var errs []capturedErr
+	gh := &fakeGhost{
+		clients: []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+		kills: map[string]any{
+			"kills": []any{
+				map[string]any{
+					"kill_id":      "km-no-fb-1",
+					"kill_time":    float64(1781000000),
+					"system":       "SYS|001",
+					"victim":       map[string]any{"name": "SecretVictim", "ship": "Reiver", "damage_taken": float64(50)},
+					"attackers":    []any{map[string]any{"name": "SecretAttacker", "damage": float64(50), "final_blow": false}},
+					"items":        []any{},
+					"damage_taken": float64(50),
+				},
+				map[string]any{
+					"kill_id":      "km-valid-1",
+					"kill_time":    float64(1781000010),
+					"system":       "SYS|001",
+					"victim":       map[string]any{"name": "VictimValid", "ship": "Reiver", "damage_taken": float64(50)},
+					"attackers":    []any{map[string]any{"name": "AttackerValid", "damage": float64(50), "final_blow": true}},
+					"items":        []any{},
+					"damage_taken": float64(50),
+				},
+			},
+		},
+	}
+	ar := &fakeArsenal{}
+	s := New(Options{
+		ProcChecker:         &fakeProc{running: true},
+		Ghost:               gh,
+		Arsenal:             ar,
+		Scopes:              fakeScopes{"killboard:write": true},
+		PollInterval:        30 * time.Second,
+		ClientCheckInterval: 10 * time.Second,
+		OnCollectionError: func(_, errorCode, summary string, detail map[string]any) {
+			errs = append(errs, capturedErr{code: errorCode, summary: summary, detail: detail})
+		},
+	})
+	s.SetAuthenticated(true, "Reaper One")
+
+	// First tick: valid report submits once, rejected report never submits, diagnostic emitted once with reason_code and no names/payloads.
+	st := s.SyncOnce(context.Background())
+	if st.KillmailsSynced != 1 || ar.createdKm != 1 {
+		t.Fatalf("expected only valid killmail submitted once, got st=%+v created=%d", st, ar.createdKm)
+	}
+	if len(errs) != 1 || errs[0].code != "unmapped_kill_report" || errs[0].detail["reason_code"] != "missing_final_blow" {
+		t.Fatalf("unexpected diagnostic: %+v", errs)
+	}
+	if strings.Contains(errs[0].summary, "SecretVictim") || strings.Contains(errs[0].summary, "SecretAttacker") {
+		t.Fatalf("diagnostic summary leaked names: %q", errs[0].summary)
+	}
+	if _, hasSample := errs[0].detail["sample"]; hasSample {
+		t.Fatalf("diagnostic detail must not include raw sample payload")
+	}
+
+	// Second tick with same unmapped report must not flood diagnostics or resubmit valid report.
+	s.SyncOnce(context.Background())
+	if len(errs) != 1 || ar.createdKm != 1 {
+		t.Fatalf("expected deduplicated diagnostic and submission on repeat tick, errs=%d created=%d", len(errs), ar.createdKm)
+	}
+}

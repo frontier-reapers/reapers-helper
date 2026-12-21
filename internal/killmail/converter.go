@@ -29,6 +29,7 @@ type Candidate struct {
 // Sample is a size-bounded JSON rendering so the schema can be mapped later.
 type Unmapped struct {
 	Kind      string   `json:"kind,omitempty"`
+	Code      string   `json:"code,omitempty"`
 	Reason    string   `json:"reason"`
 	Fields    []string `json:"fields"`
 	Signature string   `json:"signature"`
@@ -93,18 +94,23 @@ func mapRow(item any) (Candidate, *Unmapped) {
 	if raw := firstString(m, "raw_text", "rawText", "carbon_text", "text"); raw != "" && strings.Contains(raw, "Victim:") {
 		return Candidate{DedupeKey: dedupeKey(firstString(m, "kill_id", "id"), raw), RawText: strings.TrimSpace(raw)}, nil
 	}
-	carbon, reason := formatStructured(m)
+	carbon, code, reason := formatStructured(m)
 	if reason != "" {
-		u := describe(reason, m)
+		u := describeWithCode(code, reason, m)
 		return Candidate{}, &u
 	}
 	return Candidate{DedupeKey: dedupeKey(firstString(m, "kill_id", "id"), carbon), RawText: carbon}, nil
 }
 
 func describe(reason string, v any) Unmapped {
+	return describeWithCode("", reason, v)
+}
+
+func describeWithCode(code, reason string, v any) Unmapped {
 	fields := topLevelFields(v)
-	sum := sha256.Sum256([]byte(strings.Join(fields, ",")))
+	sum := sha256.Sum256([]byte(code + "|" + reason + "|" + strings.Join(fields, ",")))
 	return Unmapped{
+		Code:      code,
 		Reason:    reason,
 		Fields:    fields,
 		Signature: hex.EncodeToString(sum[:6]),
@@ -216,24 +222,26 @@ func attackersOf(m map[string]any) []any {
 }
 
 // formatStructured converts a structured report into Carbon text. The second
-// return value is a non-empty reason when the report cannot be mapped.
-func formatStructured(m map[string]any) (string, string) {
+// and third return values are a normalized reason code and human-readable reason
+// when the report cannot be mapped.
+func formatStructured(m map[string]any) (string, string, string) {
 	ts := formatTimestamp(m["kill_time"], m["timestamp"], m["time"], m["occurred_at"], m["killTime"])
 	victim := victimOf(m)
 	system := reportSystem(m)
 	attackers := attackersOf(m)
 	for _, check := range []struct {
 		ok     bool
+		code   string
 		reason string
 	}{
-		{ts != "", "missing or unparseable timestamp (tried kill_time, timestamp, time, occurred_at)"},
-		{victim.name != "", "missing victim name"},
-		{victim.ship != "", "missing victim ship"},
-		{system != "", "missing system (tried system, solar_system_name, system_name, where, location)"},
-		{len(attackers) > 0, "missing attackers (tried attackers, involved_parties)"},
+		{ts != "", "missing_timestamp", "missing or unparseable timestamp (tried kill_time, timestamp, time, occurred_at)"},
+		{victim.name != "", "missing_victim_name", "missing victim name"},
+		{victim.ship != "", "missing_victim_ship", "missing victim ship"},
+		{system != "", "missing_system", "missing system (tried system, solar_system_name, system_name, where, location)"},
+		{len(attackers) > 0, "missing_attackers", "missing attackers (tried attackers, involved_parties)"},
 	} {
 		if !check.ok {
-			return "", check.reason
+			return "", check.code, check.reason
 		}
 	}
 
@@ -247,13 +255,17 @@ func formatStructured(m map[string]any) (string, string) {
 	fmt.Fprintf(&b, "System: %s\n", system)
 	fmt.Fprintf(&b, "Damage Taken: %d\n", victim.damageTaken)
 	b.WriteString("Involved parties:\n")
-	if finalBlows := writeAttackers(&b, attackers); finalBlows != 1 {
-		return "", fmt.Sprintf("expected exactly one final-blow attacker, found %d", finalBlows)
+	finalBlows := writeAttackers(&b, attackers)
+	if finalBlows == 0 {
+		return "", "missing_final_blow", "expected exactly one final-blow attacker, found 0"
+	}
+	if finalBlows > 1 {
+		return "", "multiple_final_blows", fmt.Sprintf("expected exactly one final-blow attacker, found %d", finalBlows)
 	}
 	destroyed, dropped := splitItems(m)
 	writeItemSection(&b, "Destroyed items:", destroyed)
 	writeItemSection(&b, "Dropped items:", dropped)
-	return strings.TrimSpace(b.String()), ""
+	return strings.TrimSpace(b.String()), "", ""
 }
 
 func writeAttackers(b *strings.Builder, attackers []any) int {

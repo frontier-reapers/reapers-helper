@@ -1087,11 +1087,15 @@ func (s *Syncer) logUnmappedOnce(u killmail.Unmapped) {
 	}
 	log.Printf("WARN killmail unmapped %s report (%s): %s; fields=%v; sample=%s",
 		u.Kind, u.Signature, u.Reason, u.Fields, strings.ReplaceAll(u.Sample, "\n", " "))
-	s.reportCollectionError("killmail", "unmapped_kill_report", u.Reason, map[string]any{
+	detail := map[string]any{
 		"kind":      u.Kind,
 		"signature": u.Signature,
 		"fields":    u.Fields,
-	})
+	}
+	if u.Code != "" {
+		detail["reason_code"] = u.Code
+	}
+	s.reportCollectionError("killmail", "unmapped_kill_report", u.Reason, detail)
 }
 
 func (s *Syncer) submitKillCandidates(ctx context.Context, candidates []killmail.Candidate) (int, string) {

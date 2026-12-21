@@ -233,3 +233,57 @@ func TestFormatTimestampAndIntValJSONNumberEdgeCases(t *testing.T) {
 		t.Fatalf("intVal(overflow) = %d, want 0", got)
 	}
 }
+
+func TestExtractFinalBlowValidationContract(t *testing.T) {
+	baseReport := func(id string, attackers []any) map[string]any {
+		return map[string]any{
+			"kill_id":      id,
+			"kill_time":    float64(1781000000),
+			"system":       "SYS|010",
+			"victim":       map[string]any{"name": "VictimOne", "ship": "Reiver", "damage_taken": float64(150)},
+			"attackers":    attackers,
+			"items":        []any{},
+			"damage_taken": float64(150),
+		}
+	}
+
+	resp := map[string]any{
+		"kills": []any{
+			// 1. Zero final-blow markers: must be rejected as missing_final_blow without guessing by damage/order.
+			baseReport("km-zero", []any{
+				map[string]any{"name": "PilotA", "damage": float64(100), "final_blow": false},
+				map[string]any{"name": "PilotB", "damage": float64(50)},
+			}),
+			// 2. Multiple final-blow markers: must be rejected as multiple_final_blows.
+			baseReport("km-multi", []any{
+				map[string]any{"name": "PilotA", "damage": float64(100), "final_blow": true},
+				map[string]any{"name": "PilotB", "damage": float64(50), "is_final_blow": true},
+			}),
+			// 3. One explicit valid marker: must convert cleanly.
+			baseReport("km-one", []any{
+				map[string]any{"name": "PilotA", "damage": float64(100), "final_blow": false},
+				map[string]any{"name": "PilotB", "damage": float64(50), "final_blow": true},
+			}),
+		},
+	}
+
+	res := ExtractDetailed(resp)
+	if len(res.Candidates) != 1 {
+		t.Fatalf("expected 1 valid candidate, got %d", len(res.Candidates))
+	}
+	if res.Candidates[0].DedupeKey != "id:km-one" || !strings.Contains(res.Candidates[0].RawText, "Name: PilotB (laid the final blow)") {
+		t.Fatalf("unexpected candidate: %+v", res.Candidates[0])
+	}
+	if len(res.Unmapped) != 2 {
+		t.Fatalf("expected 2 unmapped reports, got %d (%+v)", len(res.Unmapped), res.Unmapped)
+	}
+	if res.Unmapped[0].Code != "missing_final_blow" {
+		t.Fatalf("expected first unmapped code=missing_final_blow, got %+v", res.Unmapped[0])
+	}
+	if res.Unmapped[1].Code != "multiple_final_blows" {
+		t.Fatalf("expected second unmapped code=multiple_final_blows, got %+v", res.Unmapped[1])
+	}
+	if res.Unmapped[0].Signature == res.Unmapped[1].Signature {
+		t.Fatalf("expected distinct signatures for missing vs multiple final-blow reports")
+	}
+}
