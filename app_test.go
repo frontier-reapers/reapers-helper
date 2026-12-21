@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -493,6 +494,7 @@ func TestAppApplyUpdateAndOpenRelease(t *testing.T) {
 }
 
 func TestAppCheckForUpdateTriggersImmediateCheck(t *testing.T) {
+	assetName := updater.AssetName(goruntime.GOOS, goruntime.GOARCH)
 	hits := 0
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -501,9 +503,7 @@ func TestAppCheckForUpdateTriggersImmediateCheck(t *testing.T) {
 			"tag_name": "v0.2.0",
 			"html_url": "https://github.com/frontier-reapers/reapers-helper/releases/tag/v0.2.0",
 			"assets": []map[string]any{
-				{"name": updater.AssetName("linux", "amd64"), "browser_download_url": srv.URL + "/a"},
-				{"name": updater.AssetName("darwin", "arm64"), "browser_download_url": srv.URL + "/b"},
-				{"name": updater.AssetName("windows", "amd64"), "browser_download_url": srv.URL + "/c"},
+				{"name": assetName, "browser_download_url": srv.URL + "/" + assetName},
 				{"name": "SHA256SUMS.txt", "browser_download_url": srv.URL + "/sums"},
 			},
 		})
