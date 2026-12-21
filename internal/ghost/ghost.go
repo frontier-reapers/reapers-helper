@@ -209,24 +209,58 @@ func parseProtocolErrorPayload(raw []byte, allowWithoutOK bool) (string, string,
 	case string:
 		code = strings.TrimSpace(errField)
 	case map[string]any:
-		code = anyString(errField["code"])
+		code, reason = extractProtocolErrorFields(errField)
+		if dataMap, ok := errField["data"].(map[string]any); ok {
+			dCode, dReason := extractProtocolErrorFields(dataMap)
+			if code == "" {
+				code = dCode
+			}
+			if reason == "" {
+				reason = dReason
+			}
+		}
+	}
+	if dataMap, ok := payload["data"].(map[string]any); ok {
+		dCode, dReason := extractProtocolErrorFields(dataMap)
 		if code == "" {
-			code = anyString(errField["error"])
+			code = dCode
 		}
-		reason = anyString(errField["reason"])
+		if reason == "" {
+			reason = dReason
+		}
 	}
 	if reason == "" {
-		reason = anyString(payload["reason"])
-	}
-	if reason == "" {
-		if details, ok := payload["details"].(map[string]any); ok {
-			reason = anyString(details["reason"])
-		}
+		reason = extractProtocolReason(payload)
 	}
 	if code == "" {
 		return "", "", false
 	}
 	return code, reason, true
+}
+
+func extractProtocolErrorFields(m map[string]any) (string, string) {
+	code := anyString(m["code"])
+	if code == "" {
+		code = anyString(m["error"])
+	}
+	return code, extractProtocolReason(m)
+}
+
+func extractProtocolReason(m map[string]any) string {
+	if r := anyString(m["reason"]); r != "" {
+		return r
+	}
+	if detail, ok := m["detail"].(map[string]any); ok {
+		if r := anyString(detail["reason"]); r != "" {
+			return r
+		}
+	}
+	if details, ok := m["details"].(map[string]any); ok {
+		if r := anyString(details["reason"]); r != "" {
+			return r
+		}
+	}
+	return ""
 }
 
 // NewClient constructs a GhostProtocol CLI client defaulting to program

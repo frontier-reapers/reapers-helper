@@ -591,4 +591,29 @@ func TestSurveyDeadlineBoundaryClassificationAndParentCancellation(t *testing.T)
 			t.Fatalf("unexpected arsenal deadline detail: %#v", pending[0].Detail)
 		}
 	})
+
+	t.Run("live ghostprotocol data.detail pipe_timeout envelope is gated behind 15m incident", func(t *testing.T) {
+		const liveEnvelope = `{"data":{"code":"pipe_error","detail":{"pid":3688,"reason":"timeout"}},"message":"pipe to client pid 3688 failed: no reply before the deadline"}`
+		runner := stubGhostRunner{fn: func(_ string, _ []string, _ []byte) ([]byte, []byte, error) {
+			return nil, []byte(liveEnvelope), errors.New("exit status 1")
+		}}
+		client := ghost.NewClient(ghost.ResolvedCLI{Path: "/mock/gp", Exists: true}, "", "", runner)
+		_, mapErr := client.GetSystemMap(context.Background(), "Reaper One", "30000001")
+		_, infoErr := client.GetMapInfo(context.Background(), "Reaper One", "30000001")
+		if !ghost.IsPipeTimeout(mapErr) || !ghost.IsPipeTimeout(infoErr) {
+			t.Fatalf("expected real envelope wrapped as pipe timeout, got mapErr=%v infoErr=%v", mapErr, infoErr)
+		}
+
+		s, _, gh, _, clk, reporter, _ := newSurveyTimeoutHarness(5)
+		gh.mapErr = mapErr
+		gh.infoErr = infoErr
+		s.SyncOnce(context.Background())
+		if pending := reporter.Pending(); len(pending) != 0 {
+			t.Fatalf("expected live pipe_timeout gated immediately, got %+v", pending)
+		}
+		clk.Advance(15 * time.Minute)
+		if pending := reporter.Pending(); len(pending) != 1 {
+			t.Fatalf("expected 1 staged report after 15m, got %d", len(pending))
+		}
+	})
 }

@@ -1014,3 +1014,58 @@ func TestSyncerUnmappedKillReportWithoutFinalBlowDeduplicatesAndDoesNotBlockVali
 		t.Fatalf("expected deduplicated diagnostic and submission on repeat tick, errs=%d created=%d", len(errs), ar.createdKm)
 	}
 }
+
+type stubGhostRunner struct {
+	fn func(name string, args []string, stdin []byte) ([]byte, []byte, error)
+}
+
+func (r stubGhostRunner) Run(_ context.Context, name string, args []string, stdin []byte) ([]byte, []byte, error) {
+	return r.fn(name, args, stdin)
+}
+
+func TestSyncerClassifiesRealPipeTimeoutEnvelopeForKillmailAndMining(t *testing.T) {
+	const liveEnvelope = `{"data":{"code":"pipe_error","detail":{"pid":3688,"reason":"timeout"}},"message":"pipe to client pid 3688 failed: no reply before the deadline"}`
+	runner := stubGhostRunner{fn: func(_ string, args []string, _ []byte) ([]byte, []byte, error) {
+		for _, a := range args {
+			if a == "list" {
+				return []byte(`[{"character_id":"c1","character_name":"Reaper One","paired_programs":["reapers-helper"]}]`), nil, nil
+			}
+		}
+		return nil, []byte(liveEnvelope), errors.New("exit status 1")
+	}}
+	gh := ghost.NewClient(ghost.ResolvedCLI{Path: "/mock/gp", Exists: true}, "", "", runner)
+
+	type capturedErr struct {
+		category string
+		code     string
+		detail   map[string]any
+	}
+	var errs []capturedErr
+	s := New(Options{
+		ProcChecker:         &fakeProc{running: true},
+		Ghost:               gh,
+		Arsenal:             &fakeArsenal{},
+		Scopes:              fakeScopes{"killboard:write": true, "industry:write": true},
+		PollInterval:        30 * time.Second,
+		ClientCheckInterval: 10 * time.Second,
+		OnCollectionError: func(category, errorCode, _ string, detail map[string]any) {
+			errs = append(errs, capturedErr{category: category, code: errorCode, detail: detail})
+		},
+	})
+	s.SetAuthenticated(true, "Reaper One")
+
+	s.syncKillmails(context.Background(), "Reaper One")
+	s.syncMining(context.Background(), "Reaper One")
+
+	if len(errs) != 3 {
+		t.Fatalf("expected 3 diagnostics (kills, losses, mining), got %+v", errs)
+	}
+	for _, e := range errs {
+		if e.detail["failure_class"] != "pipe_timeout" {
+			t.Fatalf("expected failure_class=pipe_timeout for %s/%s, got %#v", e.category, e.code, e.detail)
+		}
+	}
+	if errs[0].code != "list_kill_reports_failed" || errs[1].code != "list_kill_reports_failed" || errs[2].code != "list_game_messages_failed" {
+		t.Fatalf("unexpected error codes: %+v", errs)
+	}
+}

@@ -191,6 +191,40 @@ func TestClientStructuredPipeTimeoutError(t *testing.T) {
 		}
 	})
 
+	t.Run("non-zero CLI exit with data.code and data.detail.reason envelope on stderr", func(t *testing.T) {
+		payload := `{"data":{"code":"pipe_error","detail":{"pid":3688,"reason":"timeout"}},"message":"pipe to client pid 3688 failed: no reply before the deadline"}`
+		runner := stubRunner{fn: func(_ string, _ []string, _ []string, _ []byte) ([]byte, []byte, error) {
+			return nil, []byte(payload), errors.New("exit status 1")
+		}}
+		c := NewClient(ResolvedCLI{Path: "/mock/gp", Exists: true}, "", "", runner)
+		_, err := c.ListKillReports(context.Background(), "Reaper One", "kills")
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !IsPipeTimeout(err) {
+			t.Fatalf("expected IsPipeTimeout(err)=true, got false (err=%v)", err)
+		}
+		var pe *ProtocolError
+		if !errors.As(err, &pe) || pe.Code != "pipe_error" || pe.Reason != "timeout" {
+			t.Fatalf("expected ProtocolError{pipe_error, timeout}, got %#v", pe)
+		}
+	})
+
+	t.Run("non-zero CLI exit with data.code and data.detail.reason envelope on stdout", func(t *testing.T) {
+		payload := `{"data":{"code":"pipe_error","detail":{"pid":3688,"reason":"timeout"}},"message":"pipe to client pid 3688 failed: no reply before the deadline"}`
+		runner := stubRunner{fn: func(_ string, _ []string, _ []string, _ []byte) ([]byte, []byte, error) {
+			return []byte(payload), nil, errors.New("exit status 1")
+		}}
+		c := NewClient(ResolvedCLI{Path: "/mock/gp", Exists: true}, "", "", runner)
+		_, err := c.Call(context.Background(), "Reaper One", "list_game_messages", map[string]any{"limit": 200})
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !IsPipeTimeout(err) {
+			t.Fatalf("expected IsPipeTimeout(err)=true, got false (err=%v)", err)
+		}
+	})
+
 	t.Run("human-readable error text mentioning pipe_error and timeout is not matched", func(t *testing.T) {
 		runner := stubRunner{fn: func(_ string, _ []string, _ []string, _ []byte) ([]byte, []byte, error) {
 			return nil, []byte("pipe_error: reason: timeout waiting for game client"), errors.New("exit status 1")
@@ -219,5 +253,22 @@ func TestListVisibleShipsClientUnavailableClassification(t *testing.T) {
 	}, "Scetrov")
 	if err == nil || IsClientUnavailable(err) {
 		t.Fatalf("generic exit must not be classified as client unavailable, got %v", err)
+	}
+
+	for _, payload := range []string{
+		`{"data":{"code":"pipe_error","detail":{"pid":3688,"reason":"not_found"}},"message":"pipe not found"}`,
+		`{"data":{"code":"no_client","detail":{"reason":"not_running"}},"message":"no running client"}`,
+	} {
+		runner := stubRunner{fn: func(_ string, _ []string, _ []string, _ []byte) ([]byte, []byte, error) {
+			return nil, []byte(payload), errors.New("exit status 1")
+		}}
+		c := NewClient(ResolvedCLI{Path: "/mock/gp", Exists: true}, "", "", runner)
+		_, err = ListVisibleShips(context.Background(), c, "Scetrov")
+		if !IsClientUnavailable(err) || !errors.Is(err, ErrClientUnavailable) {
+			t.Fatalf("expected ErrClientUnavailable for envelope %s, got %v", payload, err)
+		}
+		if IsPipeTimeout(err) {
+			t.Fatalf("expected IsPipeTimeout=false for envelope %s, got err=%v", payload, err)
+		}
 	}
 }
