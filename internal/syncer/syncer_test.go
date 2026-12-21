@@ -865,3 +865,84 @@ func TestSyncerKillReportListingClassificationAndRecovery(t *testing.T) {
 		}
 	})
 }
+
+func TestSyncerMiningListingClassificationAndRecovery(t *testing.T) {
+	type capturedErr struct {
+		category string
+		code     string
+		detail   map[string]any
+	}
+	sampleMessages := map[string]any{"messages": []any{
+		map[string]any{"time": float64(1781000100), "kind": "info", "text": "You mined 30 units of Inkstone"},
+	}}
+	newHarness := func(gh *fakeGhost, ar *fakeArsenal) (*Syncer, *[]capturedErr) {
+		var errs []capturedErr
+		s := New(Options{
+			ProcChecker:         &fakeProc{running: true},
+			Ghost:               gh,
+			Arsenal:             ar,
+			Scopes:              fakeScopes{"industry:write": true},
+			PollInterval:        30 * time.Second,
+			ClientCheckInterval: 10 * time.Second,
+			OnCollectionError: func(category, errorCode, _ string, detail map[string]any) {
+				errs = append(errs, capturedErr{category: category, code: errorCode, detail: detail})
+			},
+		})
+		s.SetAuthenticated(true, "Reaper One")
+		return s, &errs
+	}
+
+	t.Run("parent cancellation exits quietly without staging diagnostics", func(t *testing.T) {
+		gh := &fakeGhost{
+			clients:  []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+			messages: sampleMessages,
+			callErr:  context.Canceled,
+		}
+		ar := &fakeArsenal{}
+		s, errs := newHarness(gh, ar)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		s.syncMining(ctx, "Reaper One")
+		if len(*errs) != 0 || len(ar.miningLogs) != 0 {
+			t.Fatalf("expected quiet exit on parent cancellation, errs=%+v logs=%v", *errs, ar.miningLogs)
+		}
+	})
+
+	t.Run("pipe timeout, per-call deadline, and unexpected failure preserve pending mining for recovery", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			err       error
+			wantClass string
+		}{
+			{"pipe timeout", &ghost.ProtocolError{Code: "pipe_error", Reason: "timeout"}, "pipe_timeout"},
+			{"per-call deadline", context.DeadlineExceeded, "call_deadline_exceeded"},
+			{"unexpected failure", errors.New("ghostprotocol call-json failed: exit status 1"), "command_error"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				gh := &fakeGhost{
+					clients:  []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+					messages: sampleMessages,
+					callErr:  tc.err,
+				}
+				ar := &fakeArsenal{}
+				s, errs := newHarness(gh, ar)
+
+				st := s.SyncOnce(context.Background())
+				if st.MiningSynced != 0 || len(ar.miningLogs) != 0 || !strings.Contains(st.MiningNote, "deferred") {
+					t.Fatalf("expected deferred mining sync, got st=%+v logs=%v", st, ar.miningLogs)
+				}
+				if len(*errs) != 1 || (*errs)[0].code != "list_game_messages_failed" || (*errs)[0].detail["failure_class"] != tc.wantClass {
+					t.Fatalf("unexpected diagnostics for %s: %+v", tc.name, *errs)
+				}
+
+				// Recovery submits pending mining cycles once and clears note.
+				gh.callErr = nil
+				st = s.SyncOnce(context.Background())
+				if st.MiningSynced != 1 || len(ar.miningLogs) != 1 || st.MiningNote != "" {
+					t.Fatalf("expected 1 submitted mining cycle on recovery, got st=%+v logs=%v", st, ar.miningLogs)
+				}
+			})
+		}
+	})
+}

@@ -1123,10 +1123,24 @@ func (s *Syncer) submitKillCandidates(ctx context.Context, candidates []killmail
 
 // syncMining pushes new `(mining)` lines from the in-game log window to Reapers Arsenal Industry.
 func (s *Syncer) syncMining(ctx context.Context, charName string) string {
+	if ctx.Err() != nil {
+		return ""
+	}
 	resp, err := s.ghost.Call(ctx, charName, "list_game_messages", map[string]any{"limit": 200})
 	if err != nil {
-		log.Printf("ERROR mining list_game_messages: %v", err)
-		s.reportCollectionError("mining", "list_game_messages_failed", err.Error(), nil)
+		class, parentCancelled := classifyGhostCommandError(ctx, err)
+		if parentCancelled {
+			return ""
+		}
+		if class == "client_unavailable" {
+			log.Printf("INFO mining list_game_messages unavailable: %v", err)
+			s.setMiningNote("Mining sync deferred: game client unavailable")
+			return ""
+		}
+		log.Printf("ERROR mining list_game_messages (%s): %v", class, err)
+		s.reportCollectionError("mining", "list_game_messages_failed", err.Error(), map[string]any{
+			"failure_class": class,
+		})
 		s.setMiningNote("Mining sync deferred: " + err.Error())
 		return ""
 	}
