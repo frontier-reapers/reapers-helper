@@ -175,10 +175,44 @@
     ];
     if (insp.portCount) parts.push(`${insp.portCount} port`);
     if (insp.linkCount) parts.push(`${insp.linkCount} links`);
+    if (insp.shipShowInfo && Array.isArray(insp.shipShowInfo.attributes) && insp.shipShowInfo.attributes.length > 0) {
+      parts.push(`${insp.shipShowInfo.attributes.length} attributes`);
+    }
     if (insp.skippedModules && insp.skippedModules.length > 0) {
       parts.push(`${insp.skippedModules.length} skipped`);
     }
     return `${insp.assemblyName} (${parts.join(", ")})`;
+  }
+
+  function renderFitShowInfo(showInfo) {
+    const details = el("fit-show-info");
+    const summary = el("fit-show-info-summary");
+    const meta = el("fit-show-info-meta");
+    const tbody = el("fit-show-info-body");
+    if (!details || !summary || !meta || !tbody) return;
+    tbody.replaceChildren();
+    if (!showInfo || !Array.isArray(showInfo.attributes)) {
+      details.hidden = true;
+      details.open = false;
+      meta.textContent = "";
+      return;
+    }
+    summary.textContent = `Ship Show Info (${showInfo.attributes.length} attributes)`;
+    const idParts = [`Type #${showInfo.typeId}`];
+    if (showInfo.itemId) idParts.push(`Item ${showInfo.itemId}`);
+    meta.textContent = `${showInfo.title} · ${idParts.join(" · ")}`;
+    for (const attr of showInfo.attributes) {
+      const tr = document.createElement("tr");
+      const nameTd = document.createElement("td");
+      nameTd.textContent = attr.name || "";
+      const valTd = document.createElement("td");
+      valTd.className = "mono";
+      valTd.textContent = attr.value || "";
+      tr.appendChild(nameTd);
+      tr.appendChild(valTd);
+      tbody.appendChild(tr);
+    }
+    details.hidden = false;
   }
 
   function syncVersionButton(state) {
@@ -1435,6 +1469,7 @@
           name: el("fit-name").value,
           notes: el("fit-notes").value,
         });
+        renderFitShowInfo(insp.shipShowInfo || null);
         if (insp.canSubmit) {
           setAlert(
             el("fit-feedback"),
@@ -1449,6 +1484,7 @@
           );
         }
       } catch (err) {
+        renderFitShowInfo(null);
         setAlert(el("fit-feedback"), String(err), "error");
       }
     });
@@ -1464,6 +1500,7 @@
           name: el("fit-name").value,
           notes: el("fit-notes").value,
         });
+        renderFitShowInfo(insp.shipShowInfo || null);
         if (!insp.canSubmit || !insp.payload) {
           setAlert(
             el("fit-feedback"),

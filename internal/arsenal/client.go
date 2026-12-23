@@ -373,6 +373,22 @@ type FittingItem struct {
 	ChargeTypeID  *int                  `json:"chargeTypeId,omitempty"`
 }
 
+// FittingShowInfoAttribute matches shared/fitting-contracts.ts FittingShowInfoAttribute.
+type FittingShowInfoAttribute struct {
+	AttributeID *int   `json:"attributeId"`
+	Name        string `json:"name"`
+	Value       string `json:"value"`
+}
+
+// FittingShowInfo matches shared/fitting-contracts.ts FittingShowInfo.
+type FittingShowInfo struct {
+	Title       string                     `json:"title"`
+	TypeID      int                        `json:"typeId"`
+	ItemID      *string                    `json:"itemId"`
+	Description string                     `json:"description"`
+	Attributes  []FittingShowInfoAttribute `json:"attributes"`
+}
+
 // FittingPayload matches POST /api/fittings.
 type FittingPayload struct {
 	Name          string              `json:"name"`
@@ -384,6 +400,7 @@ type FittingPayload struct {
 	Layout        *FittingLayout      `json:"layout,omitempty"`
 	Links         []FittingModuleLink `json:"links,omitempty"`
 	ShipPowered   *bool               `json:"shipPowered,omitempty"`
+	ShipShowInfo  *FittingShowInfo    `json:"shipShowInfo,omitempty"`
 	Items         []FittingItem       `json:"items"`
 }
 
@@ -581,6 +598,7 @@ type FittingDetail struct {
 	SchemaVersion int                 `json:"schemaVersion"`
 	Layout        *FittingLayout      `json:"layout"`
 	Links         []FittingModuleLink `json:"links"`
+	ShipShowInfo  *FittingShowInfo    `json:"shipShowInfo,omitempty"`
 	Items         []FittingItem       `json:"items"`
 }
 

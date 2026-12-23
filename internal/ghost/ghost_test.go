@@ -325,3 +325,92 @@ func TestListVisibleShipsClientUnavailableClassification(t *testing.T) {
 		}
 	}
 }
+
+type recordingCaller struct {
+	gotCommand string
+	gotArgs    map[string]any
+	resp       map[string]any
+	err        error
+}
+
+func (r *recordingCaller) Call(_ context.Context, _ string, command string, arguments map[string]any) (map[string]any, error) {
+	r.gotCommand = command
+	r.gotArgs = arguments
+	return r.resp, r.err
+}
+
+func TestGetShipShowInfoUsesItemIDOnlyAndPreservesValues(t *testing.T) {
+	caller := &recordingCaller{
+		resp: map[string]any{
+			"title":       "Assembly",
+			"type_id":     json.Number("95968"),
+			"item_id":     json.Number("18446744073709551615"),
+			"description": "",
+			"attributes": []any{
+				map[string]any{"attribute_id": json.Number("5633"), "name": "Fuel Capacity", "value": "1,997.8 units"},
+				map[string]any{"attribute_id": json.Number("11"), "name": "Power Grid", "value": "0.0 / 3.8 MW"},
+				map[string]any{"attribute_id": json.Number("5763"), "name": "Conductance", "value": "0.6 MW/(K·t^(2/3))"},
+				map[string]any{"attribute_id": json.Number("5640"), "name": "Warp Fuel Multiplier", "value": "-0.5 x"},
+				map[string]any{"attribute_id": nil, "name": "Hull Class", "value": "Modular Assembly"},
+			},
+		},
+	}
+
+	shipState := map[string]any{
+		"ship_item_id": json.Number("18446744073709551615"),
+		"type_id":      json.Number("95968"),
+	}
+	info, err := GetShipShowInfo(context.Background(), caller, "Reaper One", shipState)
+	if err != nil {
+		t.Fatalf("GetShipShowInfo: %v", err)
+	}
+	if caller.gotCommand != "show_info" {
+		t.Fatalf("command = %q, want show_info", caller.gotCommand)
+	}
+	if _, hasTypeID := caller.gotArgs["type_id"]; hasTypeID {
+		t.Fatalf("must not pass type_id to show_info, got args=%v", caller.gotArgs)
+	}
+	gotArg, err := json.Marshal(caller.gotArgs)
+	if err != nil || string(gotArg) != `{"item_id":18446744073709551615}` {
+		t.Fatalf("show_info args JSON = %s (err=%v)", string(gotArg), err)
+	}
+	if info.Title != "Assembly" || info.TypeID != 95968 || info.Description != "" {
+		t.Fatalf("unexpected header: %+v", info)
+	}
+	if info.ItemID == nil || *info.ItemID != "18446744073709551615" {
+		t.Fatalf("itemId = %v, want 18446744073709551615", info.ItemID)
+	}
+	if len(info.Attributes) != 5 {
+		t.Fatalf("got %d attributes, want 5: %+v", len(info.Attributes), info.Attributes)
+	}
+	if info.Attributes[1].Value != "0.0 / 3.8 MW" || info.Attributes[2].Value != "0.6 MW/(K·t^(2/3))" || info.Attributes[3].Value != "-0.5 x" {
+		t.Fatalf("attribute values modified: %+v", info.Attributes)
+	}
+	if info.Attributes[4].AttributeID != nil {
+		t.Fatalf("expected nil attributeId, got %+v", info.Attributes[4])
+	}
+}
+
+func TestGetShipShowInfoErrorsAndMissingItemID(t *testing.T) {
+	// Missing ship_item_id must fail without calling show_info (never fall back to type_id).
+	caller := &recordingCaller{}
+	if _, err := GetShipShowInfo(context.Background(), caller, "Reaper One", map[string]any{"type_id": 95968}); err == nil {
+		t.Fatal("expected error when ship_item_id is missing")
+	}
+	if caller.gotCommand != "" {
+		t.Fatalf("expected no command called when ship_item_id missing, got %q", caller.gotCommand)
+	}
+
+	// Structured errors are propagated cleanly so callers can degrade gracefully.
+	for _, pe := range []*ProtocolError{
+		{Code: "game_error", Reason: "unknown_object"},
+		{Code: "game_error", Reason: "no_ship"},
+		{Code: "scope_denied", Reason: "missing_scope"},
+		{Code: "pipe_error", Reason: "timeout"},
+		{Code: "unknown_command", Reason: "unsupported"},
+	} {
+		if _, err := GetShipShowInfo(context.Background(), stubCaller{err: pe}, "Reaper One", map[string]any{"ship_item_id": "1000002216224"}); err == nil {
+			t.Fatalf("expected error for %v", pe)
+		}
+	}
+}

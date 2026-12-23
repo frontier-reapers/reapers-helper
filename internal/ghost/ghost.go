@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/frontier-reapers/go-ghostprotocol"
 )
@@ -468,4 +469,225 @@ func anyFloat(v any) float64 {
 	default:
 		return 0
 	}
+}
+
+const (
+	maxShowInfoAttributes     = 200
+	maxShowInfoTitleRunes     = 120
+	maxShowInfoDescRunes      = 2000
+	maxShowInfoAttrNameRunes  = 120
+	maxShowInfoAttrValueRunes = 160
+)
+
+// ShowInfoAttribute represents one row from GhostProtocol `show_info.attributes[]`,
+// preserving the game's pre-formatted value string verbatim.
+type ShowInfoAttribute struct {
+	AttributeID *int   `json:"attributeId"`
+	Name        string `json:"name"`
+	Value       string `json:"value"`
+}
+
+// ShowInfo represents a bounded, sanitized ship Show Info snapshot from GhostProtocol.
+type ShowInfo struct {
+	Title       string              `json:"title"`
+	TypeID      int                 `json:"typeId"`
+	ItemID      *string             `json:"itemId"`
+	Description string              `json:"description"`
+	Attributes  []ShowInfoAttribute `json:"attributes"`
+}
+
+// ShipItemIDFromState extracts the active ship's exact uint64 decimal item_id from
+// `get_ship_state`. It never falls back to type_id.
+func ShipItemIDFromState(shipState map[string]any) (string, bool) {
+	if shipState == nil {
+		return "", false
+	}
+	return parsePositiveUint64String(shipState["ship_item_id"])
+}
+
+// GetShipShowInfo queries `show_info(item_id=<ship_item_id>)` for the active ship.
+// It never calls `show_info` with `type_id`.
+func (c *Client) GetShipShowInfo(ctx context.Context, character string, shipState map[string]any) (*ShowInfo, error) {
+	return GetShipShowInfo(ctx, c, character, shipState)
+}
+
+// GetShipShowInfo queries `show_info` using `ship_item_id` from `shipState` (never `type_id`).
+func GetShipShowInfo(ctx context.Context, caller Caller, character string, shipState map[string]any) (*ShowInfo, error) {
+	if caller == nil {
+		return nil, errors.New("ghostprotocol caller unavailable")
+	}
+	itemID, ok := ShipItemIDFromState(shipState)
+	if !ok {
+		return nil, errors.New("get_ship_state missing valid ship_item_id")
+	}
+	resp, err := caller.Call(ctx, character, "show_info", map[string]any{
+		"item_id": json.Number(itemID),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ParseShowInfo(resp, shipState)
+}
+
+// ParseShowInfo converts a GhostProtocol `show_info` response into a bounded ShowInfo snapshot.
+func ParseShowInfo(resp, shipState map[string]any) (*ShowInfo, error) {
+	if resp == nil {
+		return nil, errors.New("empty show_info response")
+	}
+	title := cleanShowInfoText(rawString(resp["title"]), maxShowInfoTitleRunes, false)
+	if title == "" {
+		return nil, errors.New("show_info response missing title")
+	}
+	typeID, ok := parseShowInfoIntRange(resp["type_id"], 1, math.MaxInt32)
+	if !ok {
+		typeID, ok = parseShowInfoIntRange(shipState["type_id"], 1, math.MaxInt32)
+	}
+	if !ok {
+		return nil, errors.New("show_info response missing valid type_id")
+	}
+	var itemIDPtr *string
+	if itemID, ok := parsePositiveUint64String(resp["item_id"]); ok {
+		itemIDPtr = &itemID
+	}
+	description := cleanShowInfoText(rawString(resp["description"]), maxShowInfoDescRunes, true)
+
+	attrs := make([]ShowInfoAttribute, 0)
+	if rawAttrs, ok := resp["attributes"].([]any); ok {
+		for _, entry := range rawAttrs {
+			if len(attrs) >= maxShowInfoAttributes {
+				break
+			}
+			m, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			name := cleanShowInfoText(rawString(m["name"]), maxShowInfoAttrNameRunes, false)
+			value := cleanShowInfoText(rawString(m["value"]), maxShowInfoAttrValueRunes, false)
+			if name == "" || value == "" {
+				continue
+			}
+			var attrID *int
+			if idVal, ok := parseShowInfoIntRange(m["attribute_id"], 0, math.MaxInt32); ok {
+				v := idVal
+				attrID = &v
+			}
+			attrs = append(attrs, ShowInfoAttribute{
+				AttributeID: attrID,
+				Name:        name,
+				Value:       value,
+			})
+		}
+	}
+
+	return &ShowInfo{
+		Title:       title,
+		TypeID:      typeID,
+		ItemID:      itemIDPtr,
+		Description: description,
+		Attributes:  attrs,
+	}, nil
+}
+
+func rawString(v any) string {
+	s, ok := v.(string)
+	if !ok {
+		return ""
+	}
+	return s
+}
+
+func cleanShowInfoText(s string, maxUnits int, allowMultiline bool) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r == 0x7f {
+			continue
+		}
+		if r < 0x20 {
+			if allowMultiline && (r == '\n' || r == '\r' || r == '\t') {
+				b.WriteRune(r)
+			} else if r == '\t' || r == '\n' || r == '\r' {
+				b.WriteByte(' ')
+			}
+			continue
+		}
+		b.WriteRune(r)
+	}
+	out := strings.TrimSpace(b.String())
+	if utf8.RuneCountInString(out) <= maxUnits {
+		return out
+	}
+	runes := []rune(out)
+	return strings.TrimSpace(string(runes[:maxUnits]))
+}
+
+func parsePositiveUint64String(v any) (string, bool) {
+	var raw string
+	switch x := v.(type) {
+	case string:
+		raw = strings.TrimSpace(x)
+	case json.Number:
+		raw = strings.TrimSpace(x.String())
+	case int:
+		if x <= 0 {
+			return "", false
+		}
+		return strconv.Itoa(x), true
+	case int64:
+		if x <= 0 {
+			return "", false
+		}
+		return strconv.FormatInt(x, 10), true
+	case uint64:
+		if x == 0 {
+			return "", false
+		}
+		return strconv.FormatUint(x, 10), true
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) || x <= 0 || x != math.Trunc(x) || x >= maxSafeFloatInt {
+			return "", false
+		}
+		return strconv.FormatFloat(x, 'f', -1, 64), true
+	default:
+		return "", false
+	}
+	if len(raw) == 0 || len(raw) > 20 || raw[0] < '1' || raw[0] > '9' {
+		return "", false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return "", false
+		}
+	}
+	if _, err := strconv.ParseUint(raw, 10, 64); err != nil {
+		return "", false
+	}
+	return raw, true
+}
+
+func parseShowInfoIntRange(v any, minVal, maxVal int) (int, bool) {
+	var n int64
+	switch x := v.(type) {
+	case int:
+		n = int64(x)
+	case int64:
+		n = x
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) || x != math.Trunc(x) || math.Abs(x) >= maxSafeFloatInt {
+			return 0, false
+		}
+		n = int64(x)
+	case json.Number:
+		parsed, err := x.Int64()
+		if err != nil {
+			return 0, false
+		}
+		n = parsed
+	default:
+		return 0, false
+	}
+	if n < int64(minVal) || n > int64(maxVal) {
+		return 0, false
+	}
+	return int(n), true
 }

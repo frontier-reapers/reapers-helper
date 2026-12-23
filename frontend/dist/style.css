@@ -811,3 +811,31 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   border-color: var(--ok);
   background: rgba(46, 204, 113, 0.1);
 }
+
+.fit-show-info {
+  margin-top: 8px;
+}
+
+.fit-show-info-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.fit-show-info-table th,
+.fit-show-info-table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.fit-show-info-table th:last-child,
+.fit-show-info-table td:last-child {
+  text-align: right;
+}
+
+.fit-show-info-table tbody tr:last-child td {
+  border-bottom: 0;
+}
