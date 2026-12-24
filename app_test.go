@@ -635,3 +635,26 @@ func TestAppSubmitCurrentFitShowInfoAndGracefulDegradation(t *testing.T) {
 		})
 	}
 }
+
+func TestAppCancelLoginAbortsInFlightSignIn(t *testing.T) {
+	cfg := config.Config{Origin: "https://arsenal.reapers.win", ProgramName: "reapers-helper", GhostScopes: "observe", PollInterval: 30 * time.Second, ClientCheckInterval: 10 * time.Second}
+	oauthMgr := oauth.NewManager(oauth.Options{Origin: cfg.Origin, Store: keychain.NewMemoryStore()})
+	apiClient := arsenal.NewClient(cfg.Origin, oauthMgr, nil)
+	ghostClient := ghost.NewClient(ghost.ResolvedCLI{Path: "/mock/gp", Exists: false}, "reapers-helper", "observe", stubRunner{})
+	app := newAppWithDeps(cfg, oauthMgr, apiClient, ghostClient, stubProc(false), nil)
+	app.emitFn = func(string, any) {}
+
+	app.CancelLogin() // no login in flight: must be a no-op
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	app.mu.Lock()
+	app.authBusy = true
+	app.loginCancel = cancel
+	app.mu.Unlock()
+
+	app.CancelLogin()
+	if ctx.Err() == nil {
+		t.Fatalf("expected CancelLogin to cancel the in-flight login context")
+	}
+}

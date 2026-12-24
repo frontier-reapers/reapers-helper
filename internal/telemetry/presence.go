@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"sort"
 	"strings"
 	"sync"
@@ -547,12 +548,16 @@ func (p *PresenceReporter) recordFailure(err error, now time.Time) {
 		return
 	}
 	log.Printf("WARN telemetry presence update failed: %v", err)
-	p.breaker.RecordFailure(err, now)
+	snap := p.breaker.RecordFailure(err, now)
 	p.mu.Lock()
 	p.lastError = err.Error()
 	st := p.buildStatusLocked(now)
 	p.mu.Unlock()
 	p.emit(st)
+	// Isolated timeouts are handled by this loop's breaker backoff; only report once the breaker trips.
+	if isRequestTimeout(err) && !snap.CircuitOpen {
+		return
+	}
 	if p.errors != nil {
 		p.errors.Report(ErrorReport{
 			Category:  "presence",
@@ -560,6 +565,11 @@ func (p *PresenceReporter) recordFailure(err error, now time.Time) {
 			Summary:   presenceErrorSummary(err),
 		})
 	}
+}
+
+func isRequestTimeout(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout())
 }
 
 func presenceErrorSummary(err error) string {
