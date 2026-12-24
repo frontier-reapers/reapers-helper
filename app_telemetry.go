@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/frontier-reapers/reapers-helper/internal/arsenal"
 	"github.com/frontier-reapers/reapers-helper/internal/ghost"
+	"github.com/frontier-reapers/reapers-helper/internal/oauth"
 	"github.com/frontier-reapers/reapers-helper/internal/telemetry"
 )
 
@@ -156,24 +158,30 @@ func (a *App) AcceptTelemetryUpgrade() (AppState, error) {
 		a.telemetry.ResetUpgradeDismissed()
 	}
 
-	if a.oauthMgr.HasAllScopes("telemetry:write", "proximity:read") {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := a.api.RecordTelemetryConsent(ctx, telemetry.ConsentVersion); err != nil {
-			log.Printf("ERROR record telemetry consent: %v", err)
+	if !a.oauthMgr.HasAllScopes(oauth.TelemetryScopes...) {
+		if _, err := a.loginWithScopes(oauth.UpgradedScopes()); err != nil {
 			return a.GetState(), err
 		}
-		if acct, err := a.api.GetAccountCharacter(ctx); err == nil {
-			a.mu.Lock()
-			a.account = acct
-			a.connected = true
-			a.mu.Unlock()
-			a.syncTelemetryAccount()
+		if !a.oauthMgr.HasAllScopes(oauth.TelemetryScopes...) {
+			// The user narrowed the grant on the consent screen: never record consent without both scopes.
+			return a.GetState(), errors.New("telemetry permissions were not granted")
 		}
-		a.emitState()
-		return a.GetState(), nil
 	}
-	return a.Login()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := a.api.RecordTelemetryConsent(ctx, telemetry.ConsentVersion); err != nil {
+		log.Printf("ERROR record telemetry consent: %v", err)
+		return a.GetState(), err
+	}
+	if acct, err := a.api.GetAccountCharacter(ctx); err == nil {
+		a.mu.Lock()
+		a.account = acct
+		a.connected = true
+		a.mu.Unlock()
+		a.syncTelemetryAccount()
+	}
+	a.emitState()
+	return a.GetState(), nil
 }
 
 // DismissTelemetryUpgrade dismisses the scope-upgrade opt-in modal.

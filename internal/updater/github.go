@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -196,41 +197,65 @@ func fetchLatestRelease(
 	}, nil
 }
 
-func fetchChecksum(
-	ctx context.Context,
-	client *http.Client,
-	checksumURL string,
-	assetName string,
-	allowBare bool,
-	currentVersion string,
-	allowLoopbackHTTP bool,
-) (string, error) {
-	if err := validateURL(checksumURL, allowLoopbackHTTP); err != nil {
-		return "", err
+// errUnsignedRelease is returned when release metadata cannot be authenticated.
+var errUnsignedRelease = errors.New("release checksums are not signed by a trusted release key")
+
+func fetchLimited(ctx context.Context, client *http.Client, rawURL, currentVersion string, allowLoopbackHTTP bool) ([]byte, error) {
+	if err := validateURL(rawURL, allowLoopbackHTTP); err != nil {
+		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req.Header.Set("User-Agent", "reapers-helper/"+currentVersion)
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("checksum download returned %s", resp.Status)
+		return nil, fmt.Errorf("download returned %s", resp.Status)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxChecksumBytes+1))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if len(raw) > maxChecksumBytes {
-		return "", errors.New("checksum file exceeded size limit")
+		return nil, errors.New("download exceeded size limit")
 	}
-	return parseChecksum(raw, assetName, allowBare)
+	return raw, nil
+}
+
+// fetchChecksum downloads SHA256SUMS.txt and its detached Ed25519 signature, verifies the
+// signature against the trusted release key, and only then extracts the asset hash.
+func fetchChecksum(
+	ctx context.Context,
+	client *http.Client,
+	checksumURL string,
+	sigURL string,
+	assetName string,
+	pub ed25519.PublicKey,
+	currentVersion string,
+	allowLoopbackHTTP bool,
+) (string, error) {
+	if len(pub) != ed25519.PublicKeySize {
+		return "", errUnsignedRelease
+	}
+	sums, err := fetchLimited(ctx, client, checksumURL, currentVersion, allowLoopbackHTTP)
+	if err != nil {
+		return "", fmt.Errorf("checksum %w", err)
+	}
+	sig, err := fetchLimited(ctx, client, sigURL, currentVersion, allowLoopbackHTTP)
+	if err != nil {
+		return "", fmt.Errorf("signature %w", err)
+	}
+	if len(sig) != ed25519.SignatureSize || !ed25519.Verify(pub, sums, sig) {
+		return "", errUnsignedRelease
+	}
+	return parseChecksum(sums, assetName, false)
 }
 
 func parseChecksum(content []byte, assetName string, allowBare bool) (string, error) {

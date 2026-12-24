@@ -99,7 +99,8 @@ Reapers Helper reads ship and star-map telemetry exclusively through the local `
 - **Zero hidden telemetry**: Reapers Helper talks only to your local `ghostprotocol` CLI, the configured Reapers Arsenal origin, and (at most once every 4 hours in release builds, unless disabled) GitHub Releases (`api.github.com` / `github.com` / `*.githubusercontent.com`) to check for and verify application updates.
 - **OS Keychain only**: Refresh and access tokens are never written to plaintext files or logs.
 - **Logging out revokes access**: Clicking **Log Out** sends RFC 7009 token revocation to `/api/oauth/revoke` and deletes the keychain entry.
-- **Exact OAuth scopes requested**: `account:read map:read map:write killboard:read killboard:write fittings:read fittings:write intel:read intel:write industry:write` (you can inspect and narrow scopes on the Reapers Arsenal consent screen).
+- **Exact OAuth scopes requested at sign-in**: `account:read map:read map:write killboard:read killboard:write fittings:read fittings:write intel:read intel:write industry:write` (you can inspect and narrow scopes on the Reapers Arsenal consent screen).
+- **Optional telemetry scopes**: `telemetry:write` and `proximity:read` are requested only when you enable presence/location reporting (a second consent screen). Granted scopes are not consent: presence is reported only while both scopes are granted *and* explicit consent is recorded server-side. Redacted error reports need only `telemetry:write` and your approval. `internal/oauth` tests keep this list in sync with the code.
 
 ## Environment Variables
 
@@ -149,7 +150,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#deferred-features) for capabilit
 - [Contributing Guide](CONTRIBUTING.md)
 - [Code of Conduct](CODE_OF_CONDUCT.md)
 - [Accessibility Statement](ACCESSIBILITY.md)
-- [Security Policy](SECURITY.md)
+- [Security Policy](SECURITY.md) · [Threat model](docs/THREAT_MODEL.md) · [Release, signing and recovery](docs/RELEASE.md) · [CBOM](docs/cbom.cdx.json)
 
 ## License
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Security
+- Telemetry scopes (`telemetry:write`, `proximity:read`) are no longer requested at sign-in; they are requested through an opt-in scope upgrade, and consent is recorded only after both are granted. Presence now requires both scopes (previously only `telemetry:write`).
+- Self-updates require an Ed25519-signed `SHA256SUMS.txt` (unsigned per-asset `.sha256` files are no longer accepted).
+- Releases publish CycloneDX SBOMs and a cryptographic BOM, run in a protected `release` environment, and attest `SHA256SUMS.txt`.
+- Added `govulncheck` workflow, pinned/reproducible Three.js bundle (`frontend/`), a Content Security Policy, and threat model / release documentation. Security reports now follow `frontier-reapers/reapers-security`.
+
 ### Added
 - Cross-platform Wails v2 desktop helper for Windows, macOS, and Linux.
 - OAuth 2.1 + PKCE S256 login/logout against Reapers Arsenal (`https://arsenal.reapers.win` by default, overridable via `REAPERS_ARSENAL_ORIGIN`), with OS keychain token storage and serialized refresh rotation.

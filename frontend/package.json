@@ -1,0 +1,14 @@
+{
+  "name": "reapers-helper-frontend",
+  "private": true,
+  "description": "Build inputs for frontend/dist/fitting-preview.bundle.js. Not published.",
+  "scripts": {
+    "build:preview": "node build.mjs"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

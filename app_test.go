@@ -356,6 +356,15 @@ func TestAppChooseAndResetGhostCLI(t *testing.T) {
 		t.Fatalf("expected error when selecting a missing file")
 	}
 
+	// 3b. Reject arbitrary executables: the helper runs this path.
+	other := filepath.Join(tmp, "not-ghost.sh")
+	if err := os.WriteFile(other, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.SetGhostCLI(other); err == nil {
+		t.Fatalf("expected error for a non-GhostProtocol executable name")
+	}
+
 	// 4. Reset clears explicit preference and updates state.
 	st, err = app.ResetGhostCLI()
 	if err != nil {
@@ -505,6 +514,7 @@ func TestAppCheckForUpdateTriggersImmediateCheck(t *testing.T) {
 			"assets": []map[string]any{
 				{"name": assetName, "browser_download_url": srv.URL + "/" + assetName},
 				{"name": "SHA256SUMS.txt", "browser_download_url": srv.URL + "/sums"},
+				{"name": "SHA256SUMS.txt.sig", "browser_download_url": srv.URL + "/sums.sig"},
 			},
 		})
 	}))

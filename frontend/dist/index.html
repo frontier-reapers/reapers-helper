@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
   <title>Reapers Helper</title>
   <link rel="icon" type="image/png" href="appicon.png">
   <link rel="stylesheet" href="style.css">
@@ -265,10 +266,11 @@
           <li>Shares your <strong>Online / Offline / Paused</strong> status and <strong>In-Game Location</strong> (current EVE Frontier solar system only — never real-world or GPS location, and no location history). Automatically goes Offline after 12 minutes without a heartbeat.</li>
           <li>Shows other opted-in tribe members in the <strong>same system (0 ly)</strong> and highlights ships visible on grid via read-only <code>observe</code>.</li>
           <li>Offers to send deduplicated, redacted failure reports (up to 24/hour; names, paths, emails, wallets, tokens, and IPs replaced with <code>## REDACTED ##</code>) visible only to the Super-Admin.</li>
+          <li><strong>Permissions:</strong> choosing Enable opens your browser on a second Reapers Arsenal consent screen asking for two extra permissions, <code>telemetry:write</code> and <code>proximity:read</code>. Nothing is shared until you grant <em>both</em> and your consent is recorded; if you narrow the grant, sharing stays off.</li>
           <li>You can pause in-game location and status sharing for 1 hour, 1 day, 1 week, or indefinitely at any time with <strong>Pause Status</strong>.</li>
         </ul>
         <div class="btn-group">
-          <button id="btn-telemetry-upgrade-accept" class="btn btn-primary" type="button">Enable &amp; Upgrade Permissions</button>
+          <button id="btn-telemetry-upgrade-accept" class="btn btn-primary" type="button">Enable &amp; Review Permissions</button>
           <button id="btn-telemetry-upgrade-later" class="btn btn-secondary" type="button">Not Now</button>
         </div>
       </div>
