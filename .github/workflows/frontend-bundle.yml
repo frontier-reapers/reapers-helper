@@ -1,14 +1,10 @@
 name: Frontend bundle
 
 on:
+  # No path filter on pull_request: this is a required check and must report on every PR.
   pull_request:
-    paths:
-      - "frontend/**"
-      - ".github/workflows/frontend-bundle.yml"
   push:
     branches: [main]
-    paths:
-      - "frontend/**"
   schedule:
     - cron: "41 5 * * 1"
 
