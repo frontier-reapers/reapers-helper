@@ -272,8 +272,10 @@ jobs:
         run: |
           set -euo pipefail
           (cd frontend && npm ci --ignore-scripts)
-          go run github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.9.0 app -json -main . \
-            -tags desktop,production,webkit2_41 -output release-assets/reapers-helper.sbom-go.cdx.json
+          # cyclonedx-gomod has no -tags flag; it honours build tags through GOFLAGS.
+          GOFLAGS="-tags=desktop,production,webkit2_41" \
+            go run github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.9.0 app -json -main . \
+            -output release-assets/reapers-helper.sbom-go.cdx.json
           (cd frontend && npx --yes @cyclonedx/cyclonedx-npm@4.2.1 --omit dev \
             --output-file "${GITHUB_WORKSPACE}/release-assets/reapers-helper.sbom-frontend.cdx.json")
           cp docs/cbom.cdx.json release-assets/reapers-helper.cbom.cdx.json
