@@ -1153,20 +1153,14 @@ func TestSyncerUnmappedKillReportWithoutFinalBlowDeduplicatesAndDoesNotBlockVali
 	if st.KillmailsSynced != 1 || ar.createdKm != 1 {
 		t.Fatalf("expected only valid killmail submitted once, got st=%+v created=%d", st, ar.createdKm)
 	}
-	if len(errs) != 1 || errs[0].code != "unmapped_kill_report" || errs[0].detail["reason_code"] != "missing_final_blow" {
-		t.Fatalf("unexpected diagnostic: %+v", errs)
-	}
-	if strings.Contains(errs[0].summary, "SecretVictim") || strings.Contains(errs[0].summary, "SecretAttacker") {
-		t.Fatalf("diagnostic summary leaked names: %q", errs[0].summary)
-	}
-	if _, hasSample := errs[0].detail["sample"]; hasSample {
-		t.Fatalf("diagnostic detail must not include raw sample payload")
+	if len(errs) != 0 {
+		t.Fatalf("missing_final_blow is an expected rejection and must not be reported, got %+v", errs)
 	}
 
 	// Second tick with same unmapped report must not flood diagnostics or resubmit valid report.
 	s.SyncOnce(context.Background())
-	if len(errs) != 1 || ar.createdKm != 1 {
-		t.Fatalf("expected deduplicated diagnostic and submission on repeat tick, errs=%d created=%d", len(errs), ar.createdKm)
+	if len(errs) != 0 || ar.createdKm != 1 {
+		t.Fatalf("expected no diagnostic and no resubmission on repeat tick, errs=%d created=%d", len(errs), ar.createdKm)
 	}
 }
 

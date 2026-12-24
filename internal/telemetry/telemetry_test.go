@@ -1086,3 +1086,50 @@ func TestPresenceListShipsPipeTimeoutGatedBehind15MinuteIncident(t *testing.T) {
 		}
 	})
 }
+
+func TestPresenceReporterTimeoutsReportOnlyWhenBreakerOpens(t *testing.T) {
+	now := time.Date(2026, 12, 24, 14, 0, 0, 0, time.UTC)
+	snap := LocalSnapshot{
+		ClientRunning:     true,
+		SameLocationCLI:   true,
+		SelectedCharacter: "PilotAlpha",
+		SelectedPaired:    true,
+		CurrentSystemID:   "30019794",
+		CurrentSystemName: "J51|221",
+	}
+	target := &fakeTarget{err: context.DeadlineExceeded}
+	errRep := NewErrorReporter(ErrorReporterOptions{
+		Sink:   &fakeErrorSink{},
+		Scopes: fakeScopes{allow: map[string]bool{"telemetry:write": true}},
+		Now:    func() time.Time { return now },
+	})
+	errRep.SetAuthenticated(true)
+	rep := NewPresenceReporter(PresenceOptions{
+		Target:        target,
+		Scopes:        fakeScopes{allow: map[string]bool{"telemetry:write": true, "proximity:read": true}},
+		Errors:        errRep,
+		Snapshot:      func() LocalSnapshot { return snap },
+		HelperVersion: "0.2.7",
+		Now:           func() time.Time { return now },
+	})
+	rep.SetAccount(true, true, true)
+
+	rep.Step(context.Background())
+	if got := rep.Status(); got.ConsecutiveFailures != 1 || got.CircuitOpen {
+		t.Fatalf("expected one recorded failure with breaker closed, got %+v", got)
+	}
+	if pending := errRep.Pending(); len(pending) != 0 {
+		t.Fatalf("an isolated presence timeout must not stage a report, got %+v", pending)
+	}
+
+	for i := 0; i < 20 && !rep.Status().CircuitOpen; i++ {
+		now = now.Add(time.Hour)
+		rep.Step(context.Background())
+	}
+	if !rep.Status().CircuitOpen {
+		t.Fatalf("expected breaker to open after repeated timeouts")
+	}
+	if pending := errRep.Pending(); len(pending) != 1 || pending[0].ErrorCode != "presence_update_failed" {
+		t.Fatalf("expected one staged report once the breaker opened, got %+v", pending)
+	}
+}
