@@ -30,11 +30,12 @@ Built with **Go** and **Wails v2** (native OS WebView: WebView2 on Windows, WKWe
 
 Download the binary for your operating system from the [latest GitHub Release](https://github.com/frontier-reapers/reapers-helper/releases/latest):
 
-| Platform | Architecture | Release Asset |
-| --- | --- | --- |
-| Windows | x64 (`amd64`) | `reapers-helper-windows-amd64.exe` |
-| macOS | Apple Silicon (`arm64`) | `reapers-helper-darwin-arm64` |
-| Linux | x64 (`amd64`) | `reapers-helper-linux-amd64` |
+| Platform | Architecture | Release Asset | SHA-256 |
+| --- | --- | --- | --- |
+| Windows | x64 (`amd64`) | [`reapers-helper-windows-amd64.exe`](https://github.com/frontier-reapers/reapers-helper/releases/latest/download/reapers-helper-windows-amd64.exe) | [`.sha256`](https://github.com/frontier-reapers/reapers-helper/releases/latest/download/reapers-helper-windows-amd64.exe.sha256) |
+| Windows (MSIX) | x64 (`amd64`) | [`reapers-helper-windows-amd64.msix`](https://github.com/frontier-reapers/reapers-helper/releases/latest/download/reapers-helper-windows-amd64.msix) | [`.sha256`](https://github.com/frontier-reapers/reapers-helper/releases/latest/download/reapers-helper-windows-amd64.msix.sha256) |
+| macOS | Apple Silicon (`arm64`) | [`reapers-helper-darwin-arm64`](https://github.com/frontier-reapers/reapers-helper/releases/latest/download/reapers-helper-darwin-arm64) | [`.sha256`](https://github.com/frontier-reapers/reapers-helper/releases/latest/download/reapers-helper-darwin-arm64.sha256) |
+| Linux | x64 (`amd64`) | [`reapers-helper-linux-amd64`](https://github.com/frontier-reapers/reapers-helper/releases/latest/download/reapers-helper-linux-amd64) | [`.sha256`](https://github.com/frontier-reapers/reapers-helper/releases/latest/download/reapers-helper-linux-amd64.sha256) |
 
 Each release also attaches `SHA256SUMS.txt` and per-artifact `.sha256` checksum files. Prebuilt binaries are currently unsigned, so Windows SmartScreen or macOS Gatekeeper may prompt on first launch.
 
