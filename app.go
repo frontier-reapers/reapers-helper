@@ -808,6 +808,19 @@ func (a *App) openExternalURL(rawURL string) error {
 	return nil
 }
 
+// validateGhostCLIPath restricts the path the WebView may point the helper at: a regular file named
+// ghostprotocol or ghostprotocol.exe, since the helper executes it (see docs/THREAT_MODEL.md).
+func validateGhostCLIPath(path string, st os.FileInfo) error {
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("%q is not a regular file", path)
+	}
+	switch strings.ToLower(filepath.Base(path)) {
+	case "ghostprotocol", "ghostprotocol.exe":
+		return nil
+	}
+	return fmt.Errorf("%q is not a GhostProtocol executable (expected ghostprotocol or ghostprotocol.exe)", filepath.Base(path))
+}
+
 // ChooseGhostCLI opens a native cross-platform file picker to select the GhostProtocol executable.
 func (a *App) ChooseGhostCLI() (AppState, error) {
 	a.mu.Lock()
@@ -855,8 +868,8 @@ func (a *App) SetGhostCLI(path string) (AppState, error) {
 	if err != nil {
 		return a.GetState(), fmt.Errorf("cannot access %q: %w", trimmed, err)
 	}
-	if st.IsDir() {
-		return a.GetState(), fmt.Errorf("%q is a directory, not an executable", trimmed)
+	if err := validateGhostCLIPath(trimmed, st); err != nil {
+		return a.GetState(), err
 	}
 
 	cli := ghost.ResolveCLI(trimmed, a.cfg.Server)
