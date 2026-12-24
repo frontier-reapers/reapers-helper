@@ -2,6 +2,7 @@ package updater
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log"
@@ -40,38 +41,40 @@ type Status struct {
 }
 
 type pendingUpdate struct {
-	tagName       string
-	releaseURL    string
-	assetName     string
-	assetURL      string
-	checksumURL   string
-	allowBareHash bool
+	tagName     string
+	releaseURL  string
+	assetName   string
+	assetURL    string
+	checksumURL string
+	sigURL      string
 }
 
 // Options configures an Updater.
 type Options struct {
-	Enabled           bool
-	Repo              string
-	CurrentVersion    string
-	StoreManaged      *bool
-	StoreProductID    string
+	Enabled             bool
+	Repo                string
+	CurrentVersion      string
+	StoreManaged        *bool
+	StoreProductID      string
 	CheckInterval       time.Duration
 	ManualCheckDebounce time.Duration
 	StartupDelay        time.Duration
-	RestartDelay      time.Duration
-	StatePath         string
-	APIBaseURL        string
-	AllowLoopbackHTTP bool
-	HTTPClient        *http.Client
-	GOOS              string
-	GOARCH            string
-	ExePath           string
-	Args              []string
-	Now               func() time.Time
-	OnStatus          func(Status)
-	OnRestart         func()
-	ReplaceFn         func(targetPath, stagedPath string) (string, error)
-	RelaunchFn        func(exePath string, args []string, waitPID int) error
+	RestartDelay        time.Duration
+	StatePath           string
+	APIBaseURL          string
+	AllowLoopbackHTTP   bool
+	// ReleasePublicKey overrides the embedded release signing key (tests only).
+	ReleasePublicKey ed25519.PublicKey
+	HTTPClient       *http.Client
+	GOOS             string
+	GOARCH           string
+	ExePath          string
+	Args             []string
+	Now              func() time.Time
+	OnStatus         func(Status)
+	OnRestart        func()
+	ReplaceFn        func(targetPath, stagedPath string) (string, error)
+	RelaunchFn       func(exePath string, args []string, waitPID int) error
 }
 
 // Updater checks GitHub Releases at most once per CheckInterval (default 4h) and
@@ -159,6 +162,9 @@ func New(opts Options) *Updater {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	if opts.ReleasePublicKey == nil {
+		opts.ReleasePublicKey = embeddedReleasePublicKey()
+	}
 	if opts.ReplaceFn == nil {
 		opts.ReplaceFn = replaceExecutable
 	}
@@ -190,10 +196,10 @@ func New(opts Options) *Updater {
 		now:            opts.Now,
 		manualDebounce: opts.ManualCheckDebounce,
 		storeManaged:   storeManaged,
-		replaceFn:    opts.ReplaceFn,
-		relaunchFn:   opts.RelaunchFn,
-		onStatus:     opts.OnStatus,
-		onRestart:    opts.OnRestart,
+		replaceFn:      opts.ReplaceFn,
+		relaunchFn:     opts.RelaunchFn,
+		onStatus:       opts.OnStatus,
+		onRestart:      opts.OnRestart,
 		status: Status{
 			State:          initialState,
 			CurrentVersion: opts.CurrentVersion,
@@ -506,16 +512,16 @@ func (u *Updater) check(ctx context.Context, manual bool) Status {
 	}
 
 	assetName := AssetName(u.opts.GOOS, u.opts.GOARCH)
-	var binaryAsset, perAssetSHA, sumsAsset *githubAsset
+	var binaryAsset, sumsAsset, sigAsset *githubAsset
 	for i := range res.release.Assets {
 		a := &res.release.Assets[i]
 		switch a.Name {
 		case assetName:
 			binaryAsset = a
-		case assetName + ".sha256":
-			perAssetSHA = a
 		case "SHA256SUMS.txt":
 			sumsAsset = a
+		case "SHA256SUMS.txt.sig":
+			sigAsset = a
 		}
 	}
 
@@ -535,20 +541,11 @@ func (u *Updater) check(ctx context.Context, manual bool) Status {
 		return u.Status()
 	}
 
-	var checksumURL string
-	var allowBare bool
-	switch {
-	case perAssetSHA != nil:
-		checksumURL = perAssetSHA.BrowserDownloadURL
-		allowBare = true
-	case sumsAsset != nil:
-		checksumURL = sumsAsset.BrowserDownloadURL
-		allowBare = false
-	default:
+	if sumsAsset == nil || sigAsset == nil {
 		u.mu.Lock()
 		u.pending = nil
 		u.mu.Unlock()
-		errMsg := fmt.Sprintf("release %s has no SHA-256 checksum asset", res.release.TagName)
+		errMsg := fmt.Sprintf("release %s has no signed SHA-256 checksum assets", res.release.TagName)
 		log.Printf("WARN updater checksum %s: %s", res.release.TagName, errMsg)
 		u.setStatus(func(s *Status) {
 			s.State = "error"
@@ -562,12 +559,12 @@ func (u *Updater) check(ctx context.Context, manual bool) Status {
 
 	u.mu.Lock()
 	u.pending = &pendingUpdate{
-		tagName:       res.release.TagName,
-		releaseURL:    releaseURL,
-		assetName:     assetName,
-		assetURL:      binaryAsset.BrowserDownloadURL,
-		checksumURL:   checksumURL,
-		allowBareHash: allowBare,
+		tagName:     res.release.TagName,
+		releaseURL:  releaseURL,
+		assetName:   assetName,
+		assetURL:    binaryAsset.BrowserDownloadURL,
+		checksumURL: sumsAsset.BrowserDownloadURL,
+		sigURL:      sigAsset.BrowserDownloadURL,
 	}
 	u.mu.Unlock()
 
@@ -616,7 +613,7 @@ func (u *Updater) ApplyUpdate(ctx context.Context) error {
 		u.mu.Unlock()
 	}()
 
-	expectedSHA, shaErr := fetchChecksum(ctx, u.client, p.checksumURL, p.assetName, p.allowBareHash, u.opts.CurrentVersion, u.opts.AllowLoopbackHTTP)
+	expectedSHA, shaErr := fetchChecksum(ctx, u.client, p.checksumURL, p.sigURL, p.assetName, u.opts.ReleasePublicKey, u.opts.CurrentVersion, u.opts.AllowLoopbackHTTP)
 	if shaErr != nil {
 		log.Printf("WARN updater checksum %s: %v", p.tagName, shaErr)
 		u.setStatus(func(s *Status) {

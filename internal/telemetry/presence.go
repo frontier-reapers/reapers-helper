@@ -701,7 +701,7 @@ func (p *PresenceReporter) hasScopes() bool {
 	if p.scopes == nil {
 		return false
 	}
-	return p.scopes.HasScope("telemetry:write")
+	return p.scopes.HasScope("telemetry:write") && p.scopes.HasScope("proximity:read")
 }
 
 func (p *PresenceReporter) buildStatusLocked(now time.Time) Status {

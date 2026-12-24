@@ -1,0 +1,44 @@
+name: Frontend bundle
+
+on:
+  pull_request:
+    paths:
+      - "frontend/**"
+      - ".github/workflows/frontend-bundle.yml"
+  push:
+    branches: [main]
+    paths:
+      - "frontend/**"
+  schedule:
+    - cron: "41 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  reproduce:
+    name: Reproduce bundle and audit
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Install pinned inputs
+        run: npm ci --ignore-scripts
+
+      - name: Rebuild bundle
+        run: npm run build:preview
+
+      - name: Committed bundle matches pinned inputs
+        run: git diff --exit-code -- dist/fitting-preview.bundle.js
+
+      - name: Advisory audit (including bundled frontend packages)
+        run: npm audit --omit=dev --audit-level=high

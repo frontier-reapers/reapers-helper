@@ -176,6 +176,7 @@ func TestRateLimit4HoursAndETag304(t *testing.T) {
 
 	newTestUpdater := func() *Updater {
 		return New(Options{
+			ReleasePublicKey:  testReleasePub,
 			Enabled:           true,
 			Repo:              "frontier-reapers/reapers-helper",
 			CurrentVersion:    "v0.1.0",
@@ -236,6 +237,8 @@ func TestSelfUpdateEndToEndAndChecksumMismatch(t *testing.T) {
 				Assets: []githubAsset{
 					{Name: assetName, BrowserDownloadURL: srv.URL + "/download/" + assetName, Size: int64(len(newBinary))},
 					{Name: "SHA256SUMS.txt", BrowserDownloadURL: srv.URL + "/download/SHA256SUMS.txt"},
+					{Name: "SHA256SUMS.txt.sig", BrowserDownloadURL: srv.URL + "/download/SHA256SUMS.txt.sig"},
+					{Name: "SHA256SUMS.txt.sig", BrowserDownloadURL: srv.URL + "/download/SHA256SUMS.txt.sig"},
 				},
 			})
 		case "/download/" + assetName:
@@ -246,7 +249,14 @@ func TestSelfUpdateEndToEndAndChecksumMismatch(t *testing.T) {
 			if serveBadHash.Load() {
 				h = strings.Repeat("0", 64)
 			}
-			_, _ = w.Write([]byte(h + "  release-assets/" + assetName + "\n"))
+			sums := []byte(h + "  release-assets/" + assetName + "\n")
+			_, _ = w.Write(sums)
+		case "/download/SHA256SUMS.txt.sig":
+			h := goodHex
+			if serveBadHash.Load() {
+				h = strings.Repeat("0", 64)
+			}
+			_, _ = w.Write(signSums([]byte(h + "  release-assets/" + assetName + "\n")))
 		default:
 			http.NotFound(w, r)
 		}
@@ -271,6 +281,7 @@ func TestSelfUpdateEndToEndAndChecksumMismatch(t *testing.T) {
 	var relaunched atomic.Bool
 	var restarted atomic.Bool
 	uBad := New(Options{
+		ReleasePublicKey:  testReleasePub,
 		Enabled:           true,
 		Repo:              "frontier-reapers/reapers-helper",
 		CurrentVersion:    "v0.1.0",
@@ -332,6 +343,7 @@ func TestSelfUpdateEndToEndAndChecksumMismatch(t *testing.T) {
 	var gotArgs []string
 	var gotPID int
 	uGood := New(Options{
+		ReleasePublicKey:  testReleasePub,
 		Enabled:           true,
 		Repo:              "frontier-reapers/reapers-helper",
 		CurrentVersion:    "v0.1.0",
@@ -398,6 +410,7 @@ func TestDevBuildDoesNotCheckGitHub(t *testing.T) {
 	defer srv.Close()
 
 	u := New(Options{
+		ReleasePublicKey:  testReleasePub,
 		Enabled:           true,
 		Repo:              "frontier-reapers/reapers-helper",
 		CurrentVersion:    "dev",
@@ -452,6 +465,7 @@ func TestStoreManagedMSIXNotifiesAndBlocksSelfUpdate(t *testing.T) {
 
 	storeManaged := true
 	u := New(Options{
+		ReleasePublicKey:  testReleasePub,
 		Enabled:           true,
 		Repo:              "frontier-reapers/reapers-helper",
 		CurrentVersion:    "v0.2.0",
@@ -483,6 +497,7 @@ func TestStoreManagedMSIXNotifiesAndBlocksSelfUpdate(t *testing.T) {
 
 	// Fallback when StoreProductID is not configured yet.
 	uFallback := New(Options{
+		ReleasePublicKey:  testReleasePub,
 		Enabled:           true,
 		Repo:              "frontier-reapers/reapers-helper",
 		CurrentVersion:    "v0.2.0",
@@ -521,6 +536,7 @@ func TestManualCheckBypassesIntervalAndDebounces5Seconds(t *testing.T) {
 			Assets: []githubAsset{
 				{Name: assetName, BrowserDownloadURL: srv.URL + "/download/" + assetName},
 				{Name: "SHA256SUMS.txt", BrowserDownloadURL: srv.URL + "/download/SHA256SUMS.txt"},
+				{Name: "SHA256SUMS.txt.sig", BrowserDownloadURL: srv.URL + "/download/SHA256SUMS.txt.sig"},
 			},
 		})
 	}))
@@ -528,6 +544,7 @@ func TestManualCheckBypassesIntervalAndDebounces5Seconds(t *testing.T) {
 
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	u := New(Options{
+		ReleasePublicKey:  testReleasePub,
 		Enabled:           true,
 		Repo:              "frontier-reapers/reapers-helper",
 		CurrentVersion:    "v0.1.0",
@@ -582,6 +599,7 @@ func TestManualCheckOnDevBuildReportsLatestWithoutEnablingApply(t *testing.T) {
 	defer srv.Close()
 
 	u := New(Options{
+		ReleasePublicKey:  testReleasePub,
 		Enabled:           true,
 		Repo:              "frontier-reapers/reapers-helper",
 		CurrentVersion:    "dev",

@@ -505,6 +505,7 @@ func TestAppCheckForUpdateTriggersImmediateCheck(t *testing.T) {
 			"assets": []map[string]any{
 				{"name": assetName, "browser_download_url": srv.URL + "/" + assetName},
 				{"name": "SHA256SUMS.txt", "browser_download_url": srv.URL + "/sums"},
+				{"name": "SHA256SUMS.txt.sig", "browser_download_url": srv.URL + "/sums.sig"},
 			},
 		})
 	}))

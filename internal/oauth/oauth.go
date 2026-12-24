@@ -26,11 +26,18 @@ import (
 	"github.com/frontier-reapers/reapers-helper/internal/keychain"
 )
 
-// DefaultScopes are the delegated Member API scopes requested by Reapers Helper.
-const DefaultScopes = "account:read map:read map:write killboard:read killboard:write fittings:read fittings:write intel:read intel:write industry:write telemetry:write proximity:read"
+// DefaultScopes are the delegated Member API scopes requested at initial sign-in.
+// Telemetry scopes are deliberately excluded; see UpgradedScopes.
+const DefaultScopes = "account:read map:read map:write killboard:read killboard:write fittings:read fittings:write intel:read intel:write industry:write"
 
 // TelemetryScopes are the opt-in scopes required for presence/proximity and redacted error telemetry.
+// They are requested only when the user enables the feature (scope upgrade).
 var TelemetryScopes = []string{"telemetry:write", "proximity:read"}
+
+// UpgradedScopes returns DefaultScopes plus TelemetryScopes for the opt-in scope upgrade.
+func UpgradedScopes() string {
+	return DefaultScopes + " " + strings.Join(TelemetryScopes, " ")
+}
 
 const (
 	registeredLoopbackURI = "http://127.0.0.1/callback"
@@ -205,6 +212,12 @@ func (m *Manager) clearLocked() error {
 // awaits the loopback callback, verifies state & iss, exchanges the authorization code,
 // and stores the resulting tokens in the OS keychain.
 func (m *Manager) Login(ctx context.Context) (*StoredSession, error) {
+	return m.LoginWithScopes(ctx, m.scopes)
+}
+
+// LoginWithScopes runs the authorization flow requesting an explicit space-separated scope set,
+// used for the opt-in telemetry scope upgrade. It replaces the stored session on success.
+func (m *Manager) LoginWithScopes(ctx context.Context, scopes string) (*StoredSession, error) {
 	clientID, err := m.ensureClientID(ctx)
 	if err != nil {
 		return nil, err
@@ -294,7 +307,7 @@ func (m *Manager) Login(ctx context.Context) (*StoredSession, error) {
 		_ = srv.Shutdown(shutdownCtx)
 	}()
 
-	authURL := m.buildAuthorizeURL(clientID, redirectURI, challenge, state)
+	authURL := m.buildAuthorizeURL(clientID, redirectURI, challenge, state, scopes)
 	if err := m.openURL(ctx, authURL); err != nil {
 		return nil, fmt.Errorf("open browser for login: %w", err)
 	}
@@ -474,7 +487,7 @@ func (m *Manager) ensureClientID(ctx context.Context) (string, error) {
 	return out.ClientID, nil
 }
 
-func (m *Manager) buildAuthorizeURL(clientID, redirectURI, challenge, state string) string {
+func (m *Manager) buildAuthorizeURL(clientID, redirectURI, challenge, state, scopes string) string {
 	v := url.Values{}
 	v.Set("client_id", clientID)
 	v.Set("redirect_uri", redirectURI)
@@ -482,7 +495,7 @@ func (m *Manager) buildAuthorizeURL(clientID, redirectURI, challenge, state stri
 	v.Set("code_challenge", challenge)
 	v.Set("code_challenge_method", "S256")
 	v.Set("resource", m.resource)
-	v.Set("scope", m.scopes)
+	v.Set("scope", scopes)
 	v.Set("state", state)
 	return m.origin + "/oauth/authorize?" + v.Encode()
 }

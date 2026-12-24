@@ -569,6 +569,11 @@ func (a *App) emitState() {
 
 // Login starts the OAuth 2.1 PKCE browser sign-in flow and loads the connected character.
 func (a *App) Login() (AppState, error) {
+	return a.loginWithScopes("")
+}
+
+// loginWithScopes runs browser sign-in; an empty scope string uses the manager default scopes.
+func (a *App) loginWithScopes(scopes string) (AppState, error) {
 	a.mu.Lock()
 	if a.authBusy {
 		a.mu.Unlock()
@@ -586,7 +591,12 @@ func (a *App) Login() (AppState, error) {
 	a.mu.Unlock()
 	a.emitState()
 
-	_, err := a.oauthMgr.Login(ctx)
+	var err error
+	if scopes == "" {
+		_, err = a.oauthMgr.Login(ctx)
+	} else {
+		_, err = a.oauthMgr.LoginWithScopes(ctx, scopes)
+	}
 	if err != nil {
 		log.Printf("ERROR login: %v", err)
 		a.mu.Lock()

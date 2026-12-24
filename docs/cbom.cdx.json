@@ -1,0 +1,222 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "application",
+      "bom-ref": "reapers-helper",
+      "name": "reapers-helper",
+      "description": "Reapers Helper desktop client"
+    },
+    "properties": [
+      {
+        "name": "reapers:maintenance",
+        "value": "Hand-maintained; internal/cbom drift test (cbom_test.go) fails when a Go file imports crypto/* without being listed here."
+      }
+    ]
+  },
+  "components": [
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/sha256",
+      "name": "SHA-256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "parameterSetIdentifier": "256"
+        },
+        "oid": "2.16.840.1.101.3.4.2.1"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "internal/oauth/oauth.go"
+          },
+          {
+            "location": "internal/updater/apply.go"
+          },
+          {
+            "location": "internal/fitting/fingerprint.go"
+          },
+          {
+            "location": "internal/killmail/converter.go"
+          },
+          {
+            "location": "internal/syncer/syncer.go"
+          },
+          {
+            "location": "internal/singleinstance/lock_unix.go"
+          },
+          {
+            "location": "internal/telemetry/errors.go"
+          }
+        ]
+      },
+      "description": "OAuth PKCE S256 code challenge, downloaded-update digest verification, and non-security content fingerprints/deduplication keys."
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/ed25519",
+      "name": "Ed25519",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "cryptoFunctions": [
+            "verify"
+          ],
+          "curve": "curve25519"
+        },
+        "oid": "1.3.101.112"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "internal/updater/release_key.go"
+          },
+          {
+            "location": "internal/updater/github.go"
+          },
+          {
+            "location": "internal/updater/updater.go"
+          }
+        ]
+      },
+      "description": "Detached signature over SHA256SUMS.txt verified before any self-update is applied. Signing happens in the release workflow."
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "os-csprng",
+      "name": "OS CSPRNG (crypto/rand)",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "drbg",
+          "executionEnvironment": "software-plain-ram",
+          "implementationPlatform": "generic",
+          "cryptoFunctions": [
+            "generate"
+          ]
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "internal/oauth/oauth.go"
+          },
+          {
+            "location": "app.go"
+          }
+        ]
+      },
+      "description": "PKCE code verifier, OAuth state, and random identifiers. No math/rand for security decisions."
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "tls",
+      "name": "TLS (Go crypto/tls via net/http)",
+      "description": "Transport to the Reapers Arsenal API and GitHub release endpoints. HTTPS is mandatory except for loopback development origins (internal/config ValidateOrigin; internal/updater validateURL). The Go runtime defaults select TLS 1.3 with TLS 1.2 fallback and its curated cipher suite list.",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "tls",
+          "version": "1.3"
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "internal/config/config.go"
+          },
+          {
+            "location": "internal/updater/github.go"
+          },
+          {
+            "location": "internal/arsenal/client.go"
+          }
+        ]
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "oauth-tokens",
+      "name": "OAuth access and refresh tokens",
+      "description": "Never written to plaintext files or logs; revoked remotely (RFC 7009) on logout.",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "token",
+          "state": "active",
+          "securedBy": {
+            "mechanism": "OS keychain (Windows Credential Manager, macOS Keychain, Linux Secret Service)"
+          }
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "internal/oauth/oauth.go"
+          },
+          {
+            "location": "internal/keychain/keychain.go"
+          }
+        ]
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "release-public-key",
+      "name": "Release signing public key",
+      "description": "Trust anchor for update verification. Rotation: docs/RELEASE.md.",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "state": "active",
+          "securedBy": {
+            "mechanism": "Embedded in the signed application binary"
+          }
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "internal/updater/release_key.go"
+          }
+        ]
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "release-private-key",
+      "name": "Release signing private key",
+      "description": "Used only by the publish job in the protected 'release' environment.",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "private-key",
+          "state": "active",
+          "securedBy": {
+            "mechanism": "GitHub protected environment secret RELEASE_SIGNING_KEY"
+          }
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "location": ".github/workflows/release.yml"
+          }
+        ]
+      }
+    }
+  ]
+}
