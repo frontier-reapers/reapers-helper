@@ -96,6 +96,7 @@ type App struct {
 	quitting         bool
 	connected        bool
 	authBusy         bool
+	loginCancel      context.CancelFunc
 	authError        string
 	account          *arsenal.AccountCharacter
 	prefsPath        string
@@ -576,21 +577,25 @@ func (a *App) Login() (AppState, error) {
 	a.authBusy = true
 	a.authError = ""
 	baseCtx := a.ctx
-	a.mu.Unlock()
-	a.emitState()
-
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
 	ctx, cancel := context.WithTimeout(baseCtx, 3*time.Minute)
 	defer cancel()
+	a.loginCancel = cancel
+	a.mu.Unlock()
+	a.emitState()
 
 	_, err := a.oauthMgr.Login(ctx)
 	if err != nil {
 		log.Printf("ERROR login: %v", err)
 		a.mu.Lock()
 		a.authBusy = false
+		a.loginCancel = nil
 		a.authError = err.Error()
+		if errors.Is(err, context.Canceled) {
+			a.authError = "Sign-in cancelled"
+		}
 		a.mu.Unlock()
 		a.emitState()
 		return a.GetState(), err
@@ -601,6 +606,7 @@ func (a *App) Login() (AppState, error) {
 		log.Printf("ERROR login GetAccountCharacter: %v", err)
 		a.mu.Lock()
 		a.authBusy = false
+		a.loginCancel = nil
 		a.connected = false
 		a.account = nil
 		a.authError = "Login succeeded but failed to load character: " + err.Error()
@@ -611,6 +617,7 @@ func (a *App) Login() (AppState, error) {
 
 	a.mu.Lock()
 	a.authBusy = false
+	a.loginCancel = nil
 	a.connected = true
 	a.account = acct
 	a.authError = ""
@@ -620,6 +627,17 @@ func (a *App) Login() (AppState, error) {
 	a.syncTelemetryAccount()
 	a.emitState()
 	return a.GetState(), nil
+}
+
+// CancelLogin aborts an in-flight browser sign-in so the user can retry immediately.
+func (a *App) CancelLogin() AppState {
+	a.mu.Lock()
+	cancel := a.loginCancel
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return a.GetState()
 }
 
 // Logout revokes the OAuth grant and clears all secrets from the OS keychain.

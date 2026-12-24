@@ -245,12 +245,12 @@
 
     const upd = state.update || {};
     const badge = el("api-badge");
-    if (state.connected) {
-      badge.textContent = "Connected";
-      badge.className = "badge badge-ok";
-    } else if (state.authBusy) {
+    if (state.authBusy) {
       badge.textContent = "Signing in…";
       badge.className = "badge badge-off";
+    } else if (state.connected) {
+      badge.textContent = "Connected";
+      badge.className = "badge badge-ok";
     } else {
       badge.textContent = "Disconnected";
       badge.className = "badge badge-off";
@@ -259,6 +259,7 @@
     el("btn-login").hidden = state.connected;
     el("btn-login").disabled = state.authBusy;
     el("btn-logout").hidden = !state.connected;
+    el("btn-cancel-login").hidden = !state.authBusy;
 
     if (state.connected) transientAuthError = "";
 
@@ -396,7 +397,7 @@
     el("btn-inspect-fit").disabled = !fitReady;
     el("btn-preview-fit").disabled = !fitReady;
     maybeRefreshSitrepOnChange(sync);
-    renderTelemetry(state.telemetry || null, state.connected);
+    renderTelemetry(state.telemetry || null, state.connected, state.authBusy);
     renderNotices(state);
     armSitrepTimer((state.settings && state.settings.sitrepRefreshSeconds) || 60);
     schedulePanelLayout();
@@ -416,7 +417,7 @@
     return meters >= 1000 ? `${(meters / 1000).toFixed(1)} km` : `${Math.round(meters)} m`;
   }
 
-  function renderTelemetry(tel, connected) {
+  function renderTelemetry(tel, connected, authBusy) {
     const upgradeModal = el("telemetry-upgrade-modal");
     const badge = el("telemetry-status-badge");
     const headerBadge = el("header-telemetry-badge");
@@ -434,7 +435,10 @@
       return;
     }
 
-    if (upgradeModal) upgradeModal.hidden = !(connected && tel.showUpgradeModal);
+    // While a browser OAuth upgrade is in flight, keep the modal closed and block re-entry.
+    if (upgradeModal) upgradeModal.hidden = !(connected && tel.showUpgradeModal && !authBusy);
+    if (btnEnable) btnEnable.disabled = !!authBusy;
+    el("btn-telemetry-upgrade-accept").disabled = !!authBusy;
 
     const labels = {
       online: ["Online", "badge badge-ok"],
@@ -1354,6 +1358,9 @@
       }
     });
 
+    el("btn-cancel-login").addEventListener("click", async () => {
+      render(await api().CancelLogin());
+    });
     el("btn-logout").addEventListener("click", async () => {
       try {
         transientAuthError = "";
