@@ -110,13 +110,23 @@ type Inspection struct {
 	CanSubmit      bool                   `json:"canSubmit"`
 	DeferredReason string                 `json:"deferredReason,omitempty"`
 	// Unsupported lists hull sections whose part type is not in the embedded Stillness catalog.
-	Unsupported []string                `json:"unsupported,omitempty"`
-	Payload     *arsenal.FittingPayload `json:"payload,omitempty"`
+	Unsupported []string                 `json:"unsupported,omitempty"`
+	ShowInfo    *arsenal.FittingShowInfo `json:"shipShowInfo,omitempty"`
+	Payload     *arsenal.FittingPayload  `json:"payload,omitempty"`
 }
 
 // BuildFromSnapshot maps a GhostProtocol ship snapshot onto a composite Reapers Arsenal v3 fitting payload.
 func BuildFromSnapshot(snap *ghost.ShipSnapshot, name, notes string) Inspection {
+	return BuildFromSnapshotWithShowInfo(snap, nil, name, notes)
+}
+
+// BuildFromSnapshotWithShowInfo maps a GhostProtocol ship snapshot and optional Show Info
+// snapshot onto a composite Reapers Arsenal v3 fitting payload.
+func BuildFromSnapshotWithShowInfo(snap *ghost.ShipSnapshot, showInfo *ghost.ShowInfo, name, notes string) Inspection {
 	out := Inspection{}
+	if showInfo != nil {
+		out.ShowInfo = mapShowInfo(showInfo)
+	}
 	if snap == nil {
 		out.DeferredReason = "No ship telemetry available from GhostProtocol."
 		return out
@@ -221,9 +231,41 @@ func BuildFromSnapshot(snap *ghost.ShipSnapshot, name, notes string) Inspection 
 		Layout:        layout,
 		Links:         links,
 		ShipPowered:   shipPowered,
+		ShipShowInfo:  out.ShowInfo,
 		Items:         items,
 	}
 	return out
+}
+
+func mapShowInfo(in *ghost.ShowInfo) *arsenal.FittingShowInfo {
+	if in == nil {
+		return nil
+	}
+	attrs := make([]arsenal.FittingShowInfoAttribute, 0, len(in.Attributes))
+	for _, a := range in.Attributes {
+		var attrID *int
+		if a.AttributeID != nil {
+			v := *a.AttributeID
+			attrID = &v
+		}
+		attrs = append(attrs, arsenal.FittingShowInfoAttribute{
+			AttributeID: attrID,
+			Name:        a.Name,
+			Value:       a.Value,
+		})
+	}
+	var itemID *string
+	if in.ItemID != nil {
+		v := *in.ItemID
+		itemID = &v
+	}
+	return &arsenal.FittingShowInfo{
+		Title:       in.Title,
+		TypeID:      in.TypeID,
+		ItemID:      itemID,
+		Description: in.Description,
+		Attributes:  attrs,
+	}
 }
 
 func buildLayout(

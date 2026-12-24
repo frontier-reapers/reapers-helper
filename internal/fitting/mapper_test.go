@@ -1,6 +1,7 @@
 package fitting
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -263,5 +264,62 @@ func TestBuildFromSnapshotReportsUnsupportedHullSections(t *testing.T) {
 	}
 	if !strings.Contains(insp.DeferredReason, "Unsupported hull/assembly") {
 		t.Fatalf("reason = %q", insp.DeferredReason)
+	}
+}
+
+func TestBuildFromSnapshotWithShowInfoSerialization(t *testing.T) {
+	snap := &ghost.ShipSnapshot{
+		ShipState: map[string]any{"name": "Assembly One", "type_name": "Assembly", "ship_item_id": "1000002216224"},
+		Sections:  map[string]any{"sections": []any{map[string]any{"section_id": 10, "type_id": 98357, "type_name": "Exclave General Root 02", "root": true}}},
+		Modules:   map[string]any{"ship_powered": true, "modules": []any{map[string]any{"module_id": "m1", "type_id": 95302, "type_name": "Emergency Printer", "online": true, "placement": map[string]any{"section_id": 10, "x": -1, "y": -4, "level": 0, "rotation": 0, "tip_x": 0, "tip_y": 0}}}},
+	}
+	attrID := 11
+	itemID := "1000002216224"
+	showInfo := &ghost.ShowInfo{
+		Title:       "Assembly",
+		TypeID:      95968,
+		ItemID:      &itemID,
+		Description: "",
+		Attributes: []ghost.ShowInfoAttribute{
+			{AttributeID: &attrID, Name: "Power Grid", Value: "0.0 / 3.8 MW"},
+			{AttributeID: nil, Name: "Hull Class", Value: "Modular Assembly"},
+		},
+	}
+
+	insp := BuildFromSnapshotWithShowInfo(snap, showInfo, "Assembly One", "With show info")
+	if !insp.CanSubmit || insp.Payload == nil || insp.ShowInfo == nil || insp.Payload.ShipShowInfo == nil {
+		t.Fatalf("expected showInfo on inspection and payload: %+v", insp)
+	}
+	raw, err := json.Marshal(insp.Payload)
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	si, ok := decoded["shipShowInfo"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing shipShowInfo in payload JSON: %s", string(raw))
+	}
+	if si["title"] != "Assembly" || si["itemId"] != "1000002216224" || si["description"] != "" {
+		t.Fatalf("unexpected shipShowInfo header: %+v", si)
+	}
+	attrs := si["attributes"].([]any)
+	if len(attrs) != 2 {
+		t.Fatalf("expected 2 attributes, got %v", attrs)
+	}
+	second := attrs[1].(map[string]any)
+	if v, exists := second["attributeId"]; !exists || v != nil {
+		t.Fatalf("expected explicit null attributeId, got exists=%v val=%v", exists, v)
+	}
+
+	without := BuildFromSnapshot(snap, "No Info", "")
+	if without.ShowInfo != nil || without.Payload == nil || without.Payload.ShipShowInfo != nil {
+		t.Fatalf("expected nil shipShowInfo when omitted: %+v", without)
+	}
+	rawWithout, _ := json.Marshal(without.Payload)
+	if strings.Contains(string(rawWithout), "shipShowInfo") {
+		t.Fatalf("expected shipShowInfo omitted when nil: %s", string(rawWithout))
 	}
 }

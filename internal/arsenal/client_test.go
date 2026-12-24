@@ -441,3 +441,47 @@ func TestIsCharacterAccessDeniedInvalidToken(t *testing.T) {
 		t.Fatal("expected IsCharacterAccessDenied to inspect error_description from Raw when Description is empty")
 	}
 }
+
+func TestFittingShowInfoJSONContract(t *testing.T) {
+	var gotBody map[string]any
+	attrID := 5633
+	itemID := "1000002216224"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/fittings":
+			_ = json.NewDecoder(r.Body).Decode(&gotBody)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(SavedFittingSummary{ID: "fit-si", Name: "Live", Version: 1})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/fittings/fit-si":
+			_, _ = w.Write([]byte(`{"id":"fit-si","name":"Live","schemaVersion":3,"shipShowInfo":{"title":"Assembly","typeId":95968,"itemId":"1000002216224","description":"","attributes":[{"attributeId":5633,"name":"Fuel Capacity","value":"1,997.8 units"},{"attributeId":null,"name":"Hull Class","value":"Modular Assembly"}]},"items":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, staticToken("tok-fit"), srv.Client())
+	_, err := c.CreateFitting(context.Background(), FittingPayload{
+		Name: "Live", AssemblyID: "custom", AssemblyName: "Assembly",
+		SchemaVersion: 3, SourceBuild: "3849587",
+		ShipShowInfo: &FittingShowInfo{
+			Title: "Assembly", TypeID: 95968, ItemID: &itemID, Description: "",
+			Attributes: []FittingShowInfoAttribute{
+				{AttributeID: &attrID, Name: "Fuel Capacity", Value: "1,997.8 units"},
+				{AttributeID: nil, Name: "Hull Class", Value: "Modular Assembly"},
+			},
+		},
+		Items: []FittingItem{},
+	})
+	if err != nil {
+		t.Fatalf("CreateFitting: %v", err)
+	}
+	si, ok := gotBody["shipShowInfo"].(map[string]any)
+	if !ok || si["typeId"] != float64(95968) || si["itemId"] != "1000002216224" {
+		t.Fatalf("unexpected posted shipShowInfo: %+v", gotBody)
+	}
+	detail, err := c.GetFitting(context.Background(), "fit-si")
+	if err != nil || detail.ShipShowInfo == nil || len(detail.ShipShowInfo.Attributes) != 2 || detail.ShipShowInfo.Attributes[1].AttributeID != nil {
+		t.Fatalf("GetFitting = (%+v, %v)", detail, err)
+	}
+}

@@ -543,3 +543,95 @@ func TestAppCheckForUpdateTriggersImmediateCheck(t *testing.T) {
 		t.Fatalf("debounced CheckForUpdate: hits=%d update=%+v", hits, st2.Update)
 	}
 }
+
+type showInfoStubRunner struct {
+	showInfoErr  bool
+	sawTypeIDArg bool
+	sawShowInfo  bool
+}
+
+func (s *showInfoStubRunner) Run(_ context.Context, _ string, args []string, stdin []byte) ([]byte, []byte, error) {
+	if len(args) == 1 && args[0] == "list" {
+		return []byte(`[{"character_id":"c1","character_name":"Reaper One","paired_programs":["reapers-helper"]}]`), nil, nil
+	}
+	var req struct {
+		Command   string         `json:"command"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	_ = json.Unmarshal(stdin, &req)
+	switch req.Command {
+	case "get_ship_state":
+		return []byte(`{"name":"Scout One","type_name":"Assembly","type_id":95968,"ship_item_id":1000002216224}`), nil, nil
+	case "list_sections":
+		return []byte(`{"sections":[{"section_id":10,"type_id":98357,"type_name":"Exclave General Root 02","root":true}]}`), nil, nil
+	case "list_modules":
+		return []byte(`{"ship_powered":true,"modules":[{"module_id":"m1","type_id":95302,"type_name":"Emergency Printer","online":true,"placement":{"section_id":10,"x":-1,"y":-4,"level":0,"rotation":0,"tip_x":0,"tip_y":0}}]}`), nil, nil
+	case "list_module_links":
+		return []byte(`{"links":[]}`), nil, nil
+	case "show_info":
+		s.sawShowInfo = true
+		if _, has := req.Arguments["type_id"]; has {
+			s.sawTypeIDArg = true
+		}
+		if s.showInfoErr {
+			return nil, []byte(`{"ok":false,"error":"game_error","reason":"unknown_object"}`), errors.New("exit status 1")
+		}
+		return []byte(`{"title":"Assembly","type_id":95968,"item_id":1000002216224,"description":"","attributes":[{"attribute_id":5633,"name":"Fuel Capacity","value":"1,997.8 units"},{"attribute_id":11,"name":"Power Grid","value":"0.0 / 3.8 MW"},{"attribute_id":null,"name":"Hull Class","value":"Modular Assembly"}]}`), nil, nil
+	default:
+		return []byte(`{}`), nil, nil
+	}
+}
+
+func TestAppSubmitCurrentFitShowInfoAndGracefulDegradation(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		showInfoErr bool
+		wantPresent bool
+	}{
+		{name: "includes shipShowInfo", showInfoErr: false, wantPresent: true},
+		{name: "degrades gracefully on show_info error", showInfoErr: true, wantPresent: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var posted map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/account/character":
+					_ = json.NewEncoder(w).Encode(arsenal.AccountCharacter{CharacterID: "char-1", Name: "Reaper One", Role: "member", Wallet: "0x1"})
+				case "/api/fittings":
+					_ = json.NewDecoder(r.Body).Decode(&posted)
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(arsenal.SavedFittingSummary{ID: "fit-1", Name: "Scout One", Version: 1})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			store := keychain.NewMemoryStore()
+			sessRaw, _ := json.Marshal(oauth.StoredSession{
+				Origin: srv.URL, ClientID: "cid", AccessToken: "tok", RefreshToken: "ref",
+				Scope: "account:read map:read fittings:write", ExpiresAt: time.Now().Add(10 * time.Minute),
+			})
+			_ = store.Set("oauth-session:"+srv.URL, string(sessRaw))
+			runner := &showInfoStubRunner{showInfoErr: tc.showInfoErr}
+			cfg := config.Config{Origin: srv.URL, ProgramName: "reapers-helper", GhostScopes: "observe", PollInterval: 30 * time.Second, ClientCheckInterval: 10 * time.Second}
+			oauthMgr := oauth.NewManager(oauth.Options{Origin: srv.URL, Store: store, HTTPClient: srv.Client()})
+			apiClient := arsenal.NewClient(srv.URL, oauthMgr, srv.Client())
+			ghostClient := ghost.NewClient(ghost.ResolvedCLI{Path: "/mock/gp", Exists: true}, "reapers-helper", "observe", runner)
+			app := newAppWithDeps(cfg, oauthMgr, apiClient, ghostClient, stubProc(true), nil)
+			app.restoreSession(context.Background())
+			app.sync.SyncOnce(context.Background())
+
+			if _, err := app.SubmitCurrentFit(FitSubmitInput{Name: "Scout One"}); err != nil {
+				t.Fatalf("SubmitCurrentFit failed: %v", err)
+			}
+			if !runner.sawShowInfo || runner.sawTypeIDArg {
+				t.Fatalf("show_info call flags: sawShowInfo=%v sawTypeIDArg=%v", runner.sawShowInfo, runner.sawTypeIDArg)
+			}
+			_, has := posted["shipShowInfo"]
+			if has != tc.wantPresent {
+				t.Fatalf("posted shipShowInfo present=%v, want=%v (body=%+v)", has, tc.wantPresent, posted)
+			}
+		})
+	}
+}

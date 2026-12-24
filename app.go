@@ -921,7 +921,14 @@ func (a *App) InspectCurrentFit(input FitSubmitInput) (fitting.Inspection, error
 		log.Printf("ERROR inspect fit: %v", err)
 		return fitting.Inspection{}, err
 	}
-	return fitting.BuildFromSnapshot(snap, input.Name, input.Notes), nil
+	showCtx, showCancel := context.WithTimeout(ctx, 5*time.Second)
+	showInfo, showErr := a.ghost.GetShipShowInfo(showCtx, st.SelectedCharacter, snap.ShipState)
+	showCancel()
+	if showErr != nil {
+		log.Printf("WARN inspect fit show_info unavailable: %v", showErr)
+		showInfo = nil
+	}
+	return fitting.BuildFromSnapshotWithShowInfo(snap, showInfo, input.Name, input.Notes), nil
 }
 
 // SubmitCurrentFit reads the current ship fit from GhostProtocol and submits it to POST /api/fittings.
