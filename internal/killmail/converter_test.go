@@ -259,20 +259,27 @@ func TestExtractFinalBlowValidationContract(t *testing.T) {
 				map[string]any{"name": "PilotA", "damage": float64(100), "final_blow": true},
 				map[string]any{"name": "PilotB", "damage": float64(50), "is_final_blow": true},
 			}),
-			// 3. One explicit valid marker: must convert cleanly.
+			// 3. One explicit valid marker: must convert cleanly with either spelling.
 			baseReport("km-one", []any{
 				map[string]any{"name": "PilotA", "damage": float64(100), "final_blow": false},
 				map[string]any{"name": "PilotB", "damage": float64(50), "final_blow": true},
+			}),
+			baseReport("km-hyphenated", []any{
+				map[string]any{"name": "PilotA", "damage": float64(100), "final-blow": false},
+				map[string]any{"name": "PilotB", "damage": float64(50), "final-blow": true},
 			}),
 		},
 	}
 
 	res := ExtractDetailed(resp)
-	if len(res.Candidates) != 1 {
-		t.Fatalf("expected 1 valid candidate, got %d", len(res.Candidates))
+	if len(res.Candidates) != 2 {
+		t.Fatalf("expected 2 valid candidates, got %d", len(res.Candidates))
 	}
-	if res.Candidates[0].DedupeKey != "id:km-one" || !strings.Contains(res.Candidates[0].RawText, "Name: PilotB (laid the final blow)") {
-		t.Fatalf("unexpected candidate: %+v", res.Candidates[0])
+	for i, key := range []string{"id:km-one", "id:km-hyphenated"} {
+		candidate := res.Candidates[i]
+		if candidate.DedupeKey != key || !strings.Contains(candidate.RawText, "Name: PilotB (laid the final blow)") {
+			t.Fatalf("unexpected candidate for %s: %+v", key, candidate)
+		}
 	}
 	if len(res.Unmapped) != 2 {
 		t.Fatalf("expected 2 unmapped reports, got %d (%+v)", len(res.Unmapped), res.Unmapped)

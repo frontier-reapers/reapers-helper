@@ -301,7 +301,7 @@ func attackerName(am map[string]any) string {
 }
 
 func isFinalBlow(am map[string]any) bool {
-	for _, key := range []string{"final_blow", "is_final_blow", "finalBlow"} {
+	for _, key := range []string{"final_blow", "final-blow", "is_final_blow", "finalBlow"} {
 		if v, ok := am[key].(bool); ok && v {
 			return true
 		}
