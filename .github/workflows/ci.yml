@@ -58,7 +58,6 @@ jobs:
         with:
           name: reapers-helper-${{ matrix.os }}
           path: dist/*
-          retention-days: 7
 
   secret-scan:
     name: Secret Scan (Gitleaks)
