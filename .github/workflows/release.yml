@@ -386,3 +386,54 @@ jobs:
             --title "Reapers Helper ${{ github.ref_name }}" \
             "${NOTES_ARGS[@]}" \
             --generate-notes
+
+  publish-store:
+    name: Submit to Microsoft Store
+    needs: publish
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: windows-latest
+    environment: microsoft-store
+    permissions:
+      contents: read
+    concurrency:
+      group: microsoft-store-submission
+      cancel-in-progress: false
+    steps:
+      - name: Download released MSIX
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release download $env:RELEASE_TAG --pattern 'reapers-helper-windows-amd64.msix' --dir "$env:RUNNER_TEMP/store-package"
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to download released MSIX' }
+
+      # Pin both version and archive digest: the Microsoft setup action downloads
+      # the CLI without verifying its integrity.
+      - name: Install Microsoft Store CLI
+        shell: pwsh
+        run: |
+          $archive = "$env:RUNNER_TEMP/msstore.zip"
+          Invoke-WebRequest -Uri 'https://github.com/microsoft/msstore-cli/releases/download/v0.4.5/MSStoreCLI-win-x64.zip' -OutFile $archive
+          $expected = 'a47aac4fc8e48ea7a46d9ac6e99988a881000eb9750ecdc9632b90cd05389060'
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw 'Microsoft Store CLI checksum mismatch' }
+          Expand-Archive $archive -DestinationPath "$env:RUNNER_TEMP/msstore"
+
+      - name: Submit released package
+        shell: pwsh
+        env:
+          PARTNER_CENTER_TENANT_ID: ${{ secrets.PARTNER_CENTER_TENANT_ID }}
+          PARTNER_CENTER_SELLER_ID: ${{ secrets.PARTNER_CENTER_SELLER_ID }}
+          PARTNER_CENTER_CLIENT_ID: ${{ secrets.PARTNER_CENTER_CLIENT_ID }}
+          PARTNER_CENTER_CLIENT_SECRET: ${{ secrets.PARTNER_CENTER_CLIENT_SECRET }}
+          STORE_PRODUCT_ID: ${{ vars.STORE_PRODUCT_ID }}
+        run: |
+          foreach ($name in @('PARTNER_CENTER_TENANT_ID', 'PARTNER_CENTER_SELLER_ID', 'PARTNER_CENTER_CLIENT_ID', 'PARTNER_CENTER_CLIENT_SECRET', 'STORE_PRODUCT_ID')) {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) { throw "Missing configuration: $name" }
+          }
+          $cli = "$env:RUNNER_TEMP/msstore/msstore.exe"
+          & $cli reconfigure --tenantId $env:PARTNER_CENTER_TENANT_ID --sellerId $env:PARTNER_CENTER_SELLER_ID --clientId $env:PARTNER_CENTER_CLIENT_ID --clientSecret $env:PARTNER_CENTER_CLIENT_SECRET
+          if ($LASTEXITCODE -ne 0) { throw 'Microsoft Store CLI configuration failed' }
+          & $cli publish "$env:RUNNER_TEMP/store-package/reapers-helper-windows-amd64.msix" -id $env:STORE_PRODUCT_ID
+          if ($LASTEXITCODE -ne 0) { throw 'Microsoft Store submission failed' }
