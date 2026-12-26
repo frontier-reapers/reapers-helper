@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync/atomic"
@@ -21,15 +22,15 @@ type fakeScopes map[string]bool
 func (f fakeScopes) HasScope(s string) bool { return f[s] }
 
 type fakeGhost struct {
-	listCalls  int
-	listCallsA atomic.Int32
-	knownCalls int
-	mapCalls   map[string]int
-	infoCalls  map[string]int
-	clients    []ghost.GameClient
-	listErr    error
-	known      *ghost.KnownSystemsResult
-	knownErr   error
+	listCalls   int
+	listCallsA  atomic.Int32
+	knownCalls  int
+	mapCalls    map[string]int
+	infoCalls   map[string]int
+	clients     []ghost.GameClient
+	listErr     error
+	known       *ghost.KnownSystemsResult
+	knownErr    error
 	smap        *ghost.SystemMapData
 	smapByID    map[string]*ghost.SystemMapData
 	mapErr      error
@@ -38,11 +39,12 @@ type fakeGhost struct {
 	infoByID    map[string]*ghost.SystemMapInfo
 	infoErr     error
 	infoErrByID map[string]error
-	kills      map[string]any
-	killsErr   error
-	messages   map[string]any
-	callErr    error
-	calls      []string
+	kills       map[string]any
+	killsErr    error
+	messages    map[string]any
+	catalogErr  error
+	callErr     error
+	calls       []string
 }
 
 func (g *fakeGhost) Call(_ context.Context, _ string, command string, _ map[string]any) (map[string]any, error) {
@@ -52,6 +54,9 @@ func (g *fakeGhost) Call(_ context.Context, _ string, command string, _ map[stri
 	}
 	if command == "list_game_messages" {
 		return g.messages, nil
+	}
+	if command == "list_industry" {
+		return map[string]any{"modules": []any{}}, g.catalogErr
 	}
 	return map[string]any{}, nil
 }
@@ -136,6 +141,10 @@ type fakeArsenal struct {
 	createdKm   int
 	miningLogs  []string
 	miningErr   error
+}
+
+func (a *fakeArsenal) SubmitIndustryCatalog(context.Context, string, []json.RawMessage) error {
+	return nil
 }
 
 func (a *fakeArsenal) SubmitMiningLog(_ context.Context, sub arsenal.MiningLogSubmission) (*arsenal.MiningLogReceipt, error) {
@@ -761,6 +770,31 @@ func TestSyncerPushesMiningLogsOnceAndReportsFailures(t *testing.T) {
 	newKillSyncer(gh, &fakeArsenal{}, fakeScopes{}).SyncOnce(context.Background())
 	if len(gh.calls) != 0 {
 		t.Fatalf("list_game_messages must not run without industry:write, calls=%v", gh.calls)
+	}
+}
+
+func TestIndustryCatalogHonorsPauseAndDoesNotTripSync(t *testing.T) {
+	gh := &fakeGhost{
+		clients: []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+		messages: map[string]any{"messages": []any{
+			map[string]any{"time": float64(1781000000), "kind": "info", "text": "You mined 24 units of Inkstone"},
+		}},
+		catalogErr: errors.New("list_industry unavailable"),
+	}
+	s := newKillSyncer(gh, &fakeArsenal{}, fakeScopes{"industry:write": true})
+	s.SetPaused(true)
+	s.SyncOnce(t.Context())
+	if len(gh.calls) != 0 {
+		t.Fatalf("paused sync made unexpected GhostProtocol calls: %v", gh.calls)
+	}
+	s.SetPaused(false)
+	st := s.SyncOnce(t.Context())
+	if st.MiningSynced != 1 || st.ConsecutiveFailures != 0 || st.CircuitOpen {
+		t.Fatalf("catalog error changed normal sync: %+v", st)
+	}
+	s.SyncOnce(t.Context())
+	if strings.Count(strings.Join(gh.calls, " "), "list_industry") != 1 {
+		t.Fatalf("catalog retried during backoff or was never polled: %v", gh.calls)
 	}
 }
 

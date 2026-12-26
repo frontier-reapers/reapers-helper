@@ -49,6 +49,9 @@
             "location": "internal/killmail/converter.go"
           },
           {
+            "location": "internal/industry/catalog.go"
+          },
+          {
             "location": "internal/syncer/syncer.go"
           },
           {

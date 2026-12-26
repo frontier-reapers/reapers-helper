@@ -15,6 +15,31 @@ type staticToken string
 
 func (s staticToken) AccessToken(context.Context) (string, error) { return string(s), nil }
 
+func TestSubmitIndustryCatalog(t *testing.T) {
+	for _, kind := range []string{"ores", "materials", "schemas"} {
+		t.Run(kind, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/industry/"+kind || r.Header.Get("Authorization") != "Bearer test-token" {
+					t.Errorf("unexpected catalog request: %s %s", r.Method, r.URL.Path)
+				}
+				var body struct {
+					Records []json.RawMessage `json:"records"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Records) != 1 {
+					t.Errorf("unexpected catalog body: %+v (%v)", body, err)
+				}
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = w.Write([]byte(`{"accepted":1}`))
+			}))
+			defer srv.Close()
+			c := NewClient(srv.URL, staticToken("test-token"), srv.Client())
+			if err := c.SubmitIndustryCatalog(t.Context(), kind, []json.RawMessage{json.RawMessage(`{}`)}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestClientEndpointsAndHeaders(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer tok-123" {
