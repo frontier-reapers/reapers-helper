@@ -18,6 +18,7 @@ import (
 	"github.com/frontier-reapers/go-ghostprotocol/procwatch"
 	"github.com/frontier-reapers/reapers-helper/internal/arsenal"
 	"github.com/frontier-reapers/reapers-helper/internal/ghost"
+	"github.com/frontier-reapers/reapers-helper/internal/industry"
 	"github.com/frontier-reapers/reapers-helper/internal/killmail"
 	"github.com/frontier-reapers/reapers-helper/internal/mininglog"
 	"github.com/frontier-reapers/reapers-helper/internal/telemetry"
@@ -59,6 +60,7 @@ type ArsenalTarget interface {
 	CreateConnection(ctx context.Context, fence arsenal.WorldFence, req arsenal.ConnectionCreateRequest, idempotencyKey string) error
 	SubmitKillmail(ctx context.Context, rawText string) (*arsenal.KillmailSubmissionResponse, error)
 	SubmitMiningLog(ctx context.Context, sub arsenal.MiningLogSubmission) (*arsenal.MiningLogReceipt, error)
+	SubmitIndustryCatalog(ctx context.Context, kind string, records []json.RawMessage) error
 }
 
 // ScopeChecker reports whether the active OAuth session holds a given scope.
@@ -125,16 +127,16 @@ type Options struct {
 
 // Syncer runs low-frequency background sync only while EVE Frontier (exefile.exe) is open.
 type Syncer struct {
-	proc             procwatch.Checker
-	ghost            GhostSource
-	arsenal          ArsenalTarget
-	scopes           ScopeChecker
-	resolveClientCLI func(clientExePath string) (ghost.ResolvedCLI, bool)
-	pollInterval     time.Duration
-	checkInterval    time.Duration
-	maxFailures      int
-	backoffInitial   time.Duration
-	backoffMax       time.Duration
+	proc                   procwatch.Checker
+	ghost                  GhostSource
+	arsenal                ArsenalTarget
+	scopes                 ScopeChecker
+	resolveClientCLI       func(clientExePath string) (ghost.ResolvedCLI, bool)
+	pollInterval           time.Duration
+	checkInterval          time.Duration
+	maxFailures            int
+	backoffInitial         time.Duration
+	backoffMax             time.Duration
 	onStatus               func(Status)
 	onError                func(category, errorCode, summary string, detail map[string]any)
 	now                    func() time.Time
@@ -151,6 +153,7 @@ type Syncer struct {
 	surveyTimeout     *telemetry.PipeTimeoutGate
 	killmailTimeout   *telemetry.PipeTimeoutGate
 	miningTimeout     *telemetry.PipeTimeoutGate
+	industryCatalog   industry.Reporter
 	knownSystemsBySid map[string]string // solar_system_id -> Reapers Arsenal system record id
 	knownSystemsByNm  map[string]string // system name -> Reapers Arsenal system record id
 	knownConns        map[string]bool
@@ -639,6 +642,16 @@ func (s *Syncer) step(ctx context.Context, mode stepMode) {
 	s.emit(st)
 
 	summary, syncErr := s.performSync(ctx, charName)
+	if s.scopes.HasScope("industry:write") {
+		if n := s.industryCatalog.Poll(ctx, s.now(), s.ghost, charName, s.arsenal.SubmitIndustryCatalog); n > 0 && syncErr == nil {
+			catalogSummary := fmt.Sprintf("Industry catalog: %d accepted", n)
+			if summary == "Up to date" {
+				summary = catalogSummary
+			} else {
+				summary += " • " + catalogSummary
+			}
+		}
+	}
 
 	s.mu.Lock()
 	s.status.Syncing = false

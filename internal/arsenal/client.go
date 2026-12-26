@@ -567,6 +567,28 @@ func (c *Client) SubmitKillmail(ctx context.Context, rawText string) (*KillmailS
 	return &out, nil
 }
 
+// SubmitIndustryCatalog sends public catalog definitions. Accepted records may
+// have been observed before: Arsenal preserves the first definition by ID.
+func (c *Client) SubmitIndustryCatalog(ctx context.Context, kind string, records []json.RawMessage) error {
+	switch kind {
+	case "ores", "materials", "schemas":
+	default:
+		return fmt.Errorf("unknown industry catalog kind")
+	}
+	var receipt struct {
+		Accepted int `json:"accepted"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/industry/"+kind, nil, struct {
+		Records []json.RawMessage `json:"records"`
+	}{records}, &receipt); err != nil {
+		return err
+	}
+	if receipt.Accepted != len(records) {
+		return fmt.Errorf("unexpected industry catalog receipt")
+	}
+	return nil
+}
+
 // MiningLogSubmission is the body of POST /api/industry/yields for raw gamelog lines.
 type MiningLogSubmission struct {
 	RawLog          string `json:"rawLog"`
