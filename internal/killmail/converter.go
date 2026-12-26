@@ -255,12 +255,15 @@ func formatStructured(m map[string]any) (string, string, string) {
 	fmt.Fprintf(&b, "System: %s\n", system)
 	fmt.Fprintf(&b, "Damage Taken: %d\n", victim.damageTaken)
 	b.WriteString("Involved parties:\n")
-	finalBlows := writeAttackers(&b, attackers)
+	finalBlows, finalBlowNamed := writeAttackers(&b, attackers)
 	if finalBlows == 0 {
 		return "", "missing_final_blow", "expected exactly one final-blow attacker, found 0"
 	}
 	if finalBlows > 1 {
 		return "", "multiple_final_blows", fmt.Sprintf("expected exactly one final-blow attacker, found %d", finalBlows)
+	}
+	if !finalBlowNamed {
+		return "", "missing_final_blow_identity", "final-blow attacker is marked but has no usable name or identified NPC type"
 	}
 	destroyed, dropped := splitItems(m)
 	writeItemSection(&b, "Destroyed items:", destroyed)
@@ -268,36 +271,63 @@ func formatStructured(m map[string]any) (string, string, string) {
 	return strings.TrimSpace(b.String()), "", ""
 }
 
-func writeAttackers(b *strings.Builder, attackers []any) int {
-	finalBlowCount := 0
+func writeAttackers(b *strings.Builder, attackers []any) (finalBlowCount int, finalBlowNamed bool) {
 	for _, a := range attackers {
 		am, ok := a.(map[string]any)
 		if !ok {
 			continue
 		}
+		finalBlow := isFinalBlow(am)
+		if finalBlow {
+			finalBlowCount++
+		}
 		name := attackerName(am)
 		if name == "" {
 			continue
 		}
-		if isFinalBlow(am) {
-			finalBlowCount++
+		if finalBlow {
+			finalBlowNamed = true
 			fmt.Fprintf(b, "Name: %s (laid the final blow)\n", name)
 		} else {
 			fmt.Fprintf(b, "Name: %s\n", name)
 		}
 		writeAttackerDetails(b, am)
 	}
-	return finalBlowCount
+	return finalBlowCount, finalBlowNamed
 }
 
 func attackerName(am map[string]any) string {
 	if name := firstString(am, "name", "character_name", "character"); name != "" {
 		return name
 	}
-	if sub, ok := am["character"].(map[string]any); ok {
-		return firstString(sub, "name")
+	if name := nestedString(am, "character", "name"); name != "" {
+		return name
+	}
+	// GhostProtocol provides the NPC type as the ship and an explicit zero
+	// character ID. Match the Carbon label without guessing a pilot's name.
+	if zeroCharacterID(am["character_id"]) {
+		if ship := firstString(am, "ship", "ship_name"); ship != "" && !strings.ContainsAny(ship, "\r\n") {
+			return ship + " / Unknown"
+		}
 	}
 	return ""
+}
+
+func zeroCharacterID(raw any) bool {
+	switch id := raw.(type) {
+	case json.Number:
+		return id == "0"
+	case float64:
+		return id == 0
+	case int:
+		return id == 0
+	case int64:
+		return id == 0
+	case string:
+		return strings.TrimSpace(id) == "0"
+	default:
+		return false
+	}
 }
 
 func isFinalBlow(am map[string]any) bool {

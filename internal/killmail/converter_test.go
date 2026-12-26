@@ -64,6 +64,37 @@ func TestExtractDocumentedGhostReportShape(t *testing.T) {
 	}
 }
 
+func TestExtractLossWithUnnamedFinalBlow(t *testing.T) {
+	const payload = `{"losses":[{
+		"attackers":[{"character_id":0,"damage":1579,"final_blow":true,"name":"","ship":"Grave Wright","weapon":""}],
+		"damage_taken":1579,"items":[
+			{"destroyed":1,"dropped":0,"type_id":98872,"type_name":"Leap Booster"},
+			{"destroyed":0,"dropped":1,"type_id":98872,"type_name":"Leap Booster"}
+		],
+		"kill_id":2377,"kill_time":1798102228.0,"solar_system_id":30020359,"solar_system_name":"ECC-DKL",
+		"victim_id":1234,"victim_name":"Test Pilot","victim_ship":"Assembly"
+	}]}`
+	var response map[string]any
+	dec := json.NewDecoder(strings.NewReader(payload))
+	dec.UseNumber()
+	if err := dec.Decode(&response); err != nil {
+		t.Fatal(err)
+	}
+	res := ExtractDetailed(response)
+	if len(res.Candidates) != 1 || len(res.Unmapped) != 0 {
+		for _, u := range res.Unmapped {
+			t.Logf("losses · %s", u.Reason)
+		}
+		t.Fatalf("got %d candidates and %d unmapped; want one candidate", len(res.Candidates), len(res.Unmapped))
+	}
+	text := res.Candidates[0].RawText
+	for _, want := range []string{"Name: Grave Wright / Unknown (laid the final blow)", "Damage Done: 1579", "Destroyed items:\nLeap Booster", "Dropped items:\nLeap Booster"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in:\n%s", want, text)
+		}
+	}
+}
+
 func TestExtractDetailedReportsUnmappedSchemas(t *testing.T) {
 	long := strings.Repeat("z", 500)
 	resp := map[string]any{
@@ -259,7 +290,17 @@ func TestExtractFinalBlowValidationContract(t *testing.T) {
 				map[string]any{"name": "PilotA", "damage": float64(100), "final_blow": true},
 				map[string]any{"name": "PilotB", "damage": float64(50), "is_final_blow": true},
 			}),
-			// 3. One explicit valid marker: must convert cleanly with either spelling.
+			baseReport("km-multi-with-unnamed", []any{
+				map[string]any{"name": "PilotA", "final_blow": true},
+				map[string]any{"character_id": json.Number("42"), "ship": "Reiver", "final_blow": true},
+			}),
+			baseReport("km-unnamed-pilot", []any{
+				map[string]any{"character_id": json.Number("42"), "ship": "Reiver", "final_blow": true},
+			}),
+			baseReport("km-unnamed-without-id", []any{
+				map[string]any{"ship": "Reiver", "final_blow": true},
+			}),
+			// One explicit valid marker: must convert cleanly with either spelling.
 			baseReport("km-one", []any{
 				map[string]any{"name": "PilotA", "damage": float64(100), "final_blow": false},
 				map[string]any{"name": "PilotB", "damage": float64(50), "final_blow": true},
@@ -281,14 +322,14 @@ func TestExtractFinalBlowValidationContract(t *testing.T) {
 			t.Fatalf("unexpected candidate for %s: %+v", key, candidate)
 		}
 	}
-	if len(res.Unmapped) != 2 {
-		t.Fatalf("expected 2 unmapped reports, got %d (%+v)", len(res.Unmapped), res.Unmapped)
+	wantCodes := []string{"missing_final_blow", "multiple_final_blows", "multiple_final_blows", "missing_final_blow_identity", "missing_final_blow_identity"}
+	if len(res.Unmapped) != len(wantCodes) {
+		t.Fatalf("expected %d unmapped reports, got %d", len(wantCodes), len(res.Unmapped))
 	}
-	if res.Unmapped[0].Code != "missing_final_blow" {
-		t.Fatalf("expected first unmapped code=missing_final_blow, got %+v", res.Unmapped[0])
-	}
-	if res.Unmapped[1].Code != "multiple_final_blows" {
-		t.Fatalf("expected second unmapped code=multiple_final_blows, got %+v", res.Unmapped[1])
+	for i, want := range wantCodes {
+		if got := res.Unmapped[i].Code; got != want {
+			t.Errorf("unmapped report %d: got %q, want %q", i, got, want)
+		}
 	}
 	if res.Unmapped[0].Signature == res.Unmapped[1].Signature {
 		t.Fatalf("expected distinct signatures for missing vs multiple final-blow reports")

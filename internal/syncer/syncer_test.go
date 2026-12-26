@@ -1161,9 +1161,16 @@ func TestSyncerUnmappedKillReportWithoutFinalBlowDeduplicatesAndDoesNotBlockVali
 					"kill_time":    float64(1781000010),
 					"system":       "SYS|001",
 					"victim":       map[string]any{"name": "VictimValid", "ship": "Reiver", "damage_taken": float64(50)},
-					"attackers":    []any{map[string]any{"name": "AttackerValid", "damage": float64(50), "final_blow": true}},
+					"attackers":    []any{map[string]any{"character_id": json.Number("0"), "ship": "Grave Wright", "damage": float64(50), "final_blow": true}},
 					"items":        []any{},
 					"damage_taken": float64(50),
+				},
+				map[string]any{
+					"kill_id":   "km-no-fb-identity",
+					"kill_time": float64(1781000020),
+					"system":    "SYS|001",
+					"victim":    map[string]any{"name": "VictimNoIdentity", "ship": "Reiver", "damage_taken": float64(50)},
+					"attackers": []any{map[string]any{"character_id": json.Number("42"), "ship": "Reiver", "final_blow": true}},
 				},
 			},
 		},
@@ -1182,13 +1189,13 @@ func TestSyncerUnmappedKillReportWithoutFinalBlowDeduplicatesAndDoesNotBlockVali
 	})
 	s.SetAuthenticated(true, "Reaper One")
 
-	// First tick: valid report submits once, rejected report never submits, diagnostic emitted once with reason_code and no names/payloads.
+	// Submit the NPC loss; the two incomplete reports stay local.
 	st := s.SyncOnce(context.Background())
 	if st.KillmailsSynced != 1 || ar.createdKm != 1 {
 		t.Fatalf("expected only valid killmail submitted once, got st=%+v created=%d", st, ar.createdKm)
 	}
 	if len(errs) != 0 {
-		t.Fatalf("missing_final_blow is an expected rejection and must not be reported, got %+v", errs)
+		t.Fatalf("missing final-blow data must not be reported remotely, got %+v", errs)
 	}
 
 	// Second tick with same unmapped report must not flood diagnostics or resubmit valid report.

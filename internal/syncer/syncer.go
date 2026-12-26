@@ -1180,9 +1180,9 @@ func (s *Syncer) logUnmappedOnce(u killmail.Unmapped) {
 	}
 	log.Printf("WARN killmail unmapped %s report (%s): %s; fields=%v; sample=%s",
 		u.Kind, u.Signature, u.Reason, u.Fields, strings.ReplaceAll(u.Sample, "\n", " "))
-	// A report with no final-blow attacker is an expected source-data gap (e.g. environmental kills);
-	// it is logged locally above but not uploaded as a collection error.
-	if u.Code == "missing_final_blow" {
+	// Missing final-blow data is an expected source gap (e.g. environmental kills).
+	// Keep it as a local diagnostic, not a collection-error upload.
+	if u.Code == "missing_final_blow" || u.Code == "missing_final_blow_identity" {
 		return
 	}
 	detail := map[string]any{
