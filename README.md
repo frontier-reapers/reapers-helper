@@ -86,6 +86,7 @@ Reapers Helper reads ship and star-map telemetry exclusively through the local `
 3. Navigate to **Ghost Protocol**.
 4. Enable **Allow External Programs**.
 
+> [!NOTE]
 > Reapers Helper automatically discovers `ghostprotocol` from the running EVE Frontier process (`exefile.exe`) when open, scans fixed Windows drives (`[C-Z]:\CCP\EVE Frontier\` and `[C-Z]:\Games\CCP\EVE Frontier\`), and lets you click **Browse…** in **Connection & Identity -> GhostProtocol CLI** to pick a custom executable path (persisted in `preferences.json` under your OS user config directory). You can still set `EVE_FRONTIER_SERVER` (`stillness` by default, or `liminality`) or `GHOSTPROTOCOL_CLI` to override discovery.
 
 ### 3. Sign In & Pair
