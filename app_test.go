@@ -646,6 +646,29 @@ func TestAppSubmitCurrentFitShowInfoAndGracefulDegradation(t *testing.T) {
 	}
 }
 
+func TestOpenArsenalUsesConfiguredOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		origin string
+		want   string
+	}{
+		{origin: config.DefaultOrigin, want: config.DefaultOrigin},
+		{origin: "https://staging.example.test/", want: "https://staging.example.test"},
+		{origin: "http://localhost:3000", want: "http://localhost:3000"},
+		{origin: "file:///tmp/example"},
+	} {
+		t.Run(tc.origin, func(t *testing.T) {
+			var opened string
+			app := &App{cfg: config.Config{Origin: tc.origin}, openURLFn: func(url string) error {
+				opened = url
+				return nil
+			}}
+			if err := app.OpenArsenal(); (err != nil) != (tc.want == "") || opened != tc.want {
+				t.Fatalf("OpenArsenal() opened %q, want %q; err = %v", opened, tc.want, err)
+			}
+		})
+	}
+}
+
 func TestAppCancelLoginAbortsInFlightSignIn(t *testing.T) {
 	cfg := config.Config{Origin: "https://arsenal.reapers.win", ProgramName: "reapers-helper", GhostScopes: "observe", PollInterval: 30 * time.Second, ClientCheckInterval: 10 * time.Second}
 	oauthMgr := oauth.NewManager(oauth.Options{Origin: cfg.Origin, Store: keychain.NewMemoryStore()})

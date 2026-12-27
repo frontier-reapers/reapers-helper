@@ -770,6 +770,15 @@ func (a *App) ApplyUpdate() (AppState, error) {
 	return a.GetState(), err
 }
 
+// OpenArsenal opens the configured Arsenal origin in the OS default browser.
+func (a *App) OpenArsenal() error {
+	origin, err := config.ValidateOrigin(a.cfg.Origin)
+	if err != nil {
+		return err
+	}
+	return a.openExternalURL(origin)
+}
+
 // OpenUpdateRelease opens the GitHub Releases page for the pending update in the default browser.
 func (a *App) OpenUpdateRelease() error {
 	if a.updater == nil {
