@@ -124,7 +124,7 @@ Reapers Helper reads ship and star-map telemetry exclusively through the local `
 
 ### Prerequisites
 
-- **Go 1.26+**
+- **Go 1.27.5+**
 - **Wails v2** (`go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.2`) — or `go build` directly with OS WebView headers:
   - **Windows**: WebView2 runtime (pre-installed on Windows 10/11)
   - **macOS**: Xcode Command Line Tools (WKWebView)
