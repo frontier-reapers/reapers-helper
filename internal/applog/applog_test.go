@@ -6,9 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
-func TestSetupWritesLogAndRotates(t *testing.T) {
+func TestSetupWritesLog(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "nested", "reapers-helper.log")
 
@@ -26,31 +27,91 @@ func TestSetupWritesLogAndRotates(t *testing.T) {
 	if !strings.Contains(string(raw), "ERROR test entry") {
 		t.Fatalf("expected log entry in file, got %q", string(raw))
 	}
+}
 
-	// Oversized log should rotate to .1 on next Setup.
-	big := make([]byte, maxLogBytes+10)
-	for i := range big {
-		big[i] = 'a'
+func TestDailyRotationAndRetention(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "helper.log")
+	now := time.Date(2026, 12, 27, 23, 59, 0, 0, time.UTC)
+	files := map[string]string{
+		path:                       "previous day's log",
+		path + ".1":                "legacy backup",
+		path + ".2026-12-21":       "oldest retained day",
+		path + ".2026-12-21.1":     "oldest retained size backup",
+		path + ".2026-12-20":       "expired day",
+		path + ".2026-12-20.1":     "expired size backup",
+		path + ".2026-12-20.notes": "not a log archive",
 	}
-	if err := os.WriteFile(logPath, big, 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
+	for name, contents := range files {
+		if err := os.WriteFile(name, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	cleanup2, err := Setup(logPath)
+	for name, date := range map[string]time.Time{path: now.AddDate(0, 0, -1), path + ".1": now.AddDate(0, 0, -7)} {
+		if err := os.Chtimes(name, date, date); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := newRotatingLog(path, func() time.Time { return now })
 	if err != nil {
-		t.Fatalf("Setup after rotate: %v", err)
+		t.Fatal(err)
 	}
-	log.Printf("ERROR after rotate")
-	cleanup2()
+	t.Cleanup(func() { _ = r.close() })
+	assertLog(t, path+".2026-12-26", files[path])
+	for _, suffix := range []string{".1", ".2026-12-20", ".2026-12-20.1"} {
+		if _, err := os.Stat(path + suffix); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to expire at startup, got %v", suffix, err)
+		}
+	}
+	assertLog(t, path+".2026-12-21", files[path+".2026-12-21"])
+	assertLog(t, path+".2026-12-21.1", files[path+".2026-12-21.1"])
+	assertLog(t, path+".2026-12-20.notes", files[path+".2026-12-20.notes"])
+	writeLog(t, r, "before midnight\n")
+	now = now.Add(time.Minute)
+	writeLog(t, r, "after midnight\n")
+	assertLog(t, path+".2026-12-27", "before midnight\n")
+	assertLog(t, path, "after midnight\n")
+	for _, suffix := range []string{".2026-12-21", ".2026-12-21.1"} {
+		if _, err := os.Stat(path + suffix); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to expire at midnight, got %v", suffix, err)
+		}
+	}
+}
 
-	if _, err := os.Stat(logPath + ".1"); err != nil {
-		t.Fatalf("expected rotated backup %s.1: %v", logPath, err)
-	}
-	rotatedRaw, err := os.ReadFile(logPath)
+func TestSizeRotationBoundsDiskUseWithinDay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "helper.log")
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	r, err := newRotatingLog(path, func() time.Time { return now })
 	if err != nil {
-		t.Fatalf("ReadFile rotated: %v", err)
+		t.Fatal(err)
 	}
-	if !strings.Contains(string(rotatedRaw), "ERROR after rotate") {
-		t.Fatalf("expected post-rotate entry, got %q", string(rotatedRaw))
+	t.Cleanup(func() { _ = r.close() })
+	writeLog(t, r, strings.Repeat("a", maxLogBytes))
+	second := strings.Repeat("b", maxLogBytes)
+	writeLog(t, r, second)
+	writeLog(t, r, strings.Repeat("c", maxLogBytes+1))
+	assertLog(t, path+".2026-12-27.1", second)
+	contents, err := os.ReadFile(path)
+	if err != nil || len(contents) != maxLogBytes || !strings.HasSuffix(string(contents), "[log entry truncated]\n") {
+		t.Fatalf("oversized entry should be capped and marked, size=%d, err=%v", len(contents), err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("expected only active log and one size backup, found %d: %v", len(entries), err)
+	}
+}
+
+func writeLog(t *testing.T, r *rotatingLog, s string) {
+	t.Helper()
+	if n, err := r.Write([]byte(s)); err != nil || n != len(s) {
+		t.Fatalf("write log: n=%d err=%v", n, err)
+	}
+}
+
+func assertLog(t *testing.T, path, want string) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != want {
+		t.Fatalf("%s: unexpected contents (got %d bytes, want %d): %v", path, len(got), len(want), err)
 	}
 }
 

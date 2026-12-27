@@ -633,6 +633,7 @@ func (a *App) loginWithScopes(scopes string) (AppState, error) {
 	a.authError = ""
 	a.mu.Unlock()
 
+	log.Print("INFO Reapers Arsenal sign-in succeeded")
 	a.sync.SetAuthenticated(true, acct.Name)
 	a.syncTelemetryAccount()
 	a.emitState()

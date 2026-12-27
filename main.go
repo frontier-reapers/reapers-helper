@@ -15,6 +15,7 @@ import (
 	"github.com/frontier-reapers/reapers-helper/internal/config"
 	"github.com/frontier-reapers/reapers-helper/internal/singleinstance"
 	"github.com/frontier-reapers/reapers-helper/internal/updater"
+	"github.com/frontier-reapers/reapers-helper/internal/version"
 )
 
 //go:embed all:frontend/dist
@@ -43,6 +44,7 @@ func main() {
 	if logErr != nil {
 		log.Printf("WARN failed to open log file %q: %v", logPath, logErr)
 	}
+	log.Printf("INFO Reapers Helper started (version %s)", version.Version)
 	if lockErr != nil {
 		log.Printf("WARN single-instance lock unavailable: %v", lockErr)
 	}
