@@ -16,7 +16,7 @@ Built with **Go** and **Wails v2** (native OS WebView: WebView2 on Windows, WKWe
 - **Industry catalog sync**: With `industry:write`, Helper uses read-only `list_industry`, `list_recipes`, and `show_info` to contribute public print/refine definitions and available ore/material metadata. It excludes inventory, jobs, and facility instance identifiers, and retries catalog failures separately from normal sync. Arsenal keeps the first definition per ID; these reports do not replace the bundled Industry views.
 - **Industry mining sync**: With the `industry:write` scope, new `You mined N units of <ore>` messages from the in-game log (`list_game_messages`) are pushed to the Reapers Arsenal Industry yield log as `(mining)` gamelog lines. Re-sent lines are deduplicated server-side.
 - **Unmapped kill reports**: Kill reports the helper cannot convert to a killmail are listed under **Background Sync -> Unmapped kill reports** with the reason, field names and a size-bounded JSON sample (copyable) so the schema can be mapped.
-- **Logs**: Failures are written to `<user config dir>/reapers-helper/reapers-helper.log` (rotated at 2 MiB; override with `REAPERS_HELPER_LOG_FILE`). Click **Logs** in the top bar to read the latest entries, copy them, or open the log folder.
+- **Logs**: Reapers Helper writes to `<user config dir>/reapers-helper/reapers-helper.log` (override with `REAPERS_HELPER_LOG_FILE`). Logs rotate at midnight UTC and at 2 MiB, with at most one size backup per day. The current UTC day and the previous six are kept. Click **Logs** in the top bar to read the active log, copy its contents, or open the folder to find older logs.
 - **Fit prompt**: Every 10 minutes by default (configurable), if your current ship fit is not already saved on Reapers Arsenal (any tribe fitting with identical hull and module placement counts), a banner asks whether to submit it now. **Not now** hides it for this session; **Don't ask again for this fit** remembers it. If the hull/assembly is not in the Reapers Arsenal fitting catalog, the banner explains this and offers a prefilled GitHub bug/feature request.
 - **Settings**: The **Settings** button edits the fit check interval, SITREP pre-fill refresh, background sync interval, the fit prompt toggle and minimize-to-tray. Values are saved to `preferences.json` in the same folder as the log file.
 - **Window memory**: The window size, position and maximised state are restored on startup (the position is relative to the monitor the window opens on and is clamped to stay visible).
@@ -86,6 +86,7 @@ Reapers Helper reads ship and star-map telemetry exclusively through the local `
 3. Navigate to **Ghost Protocol**.
 4. Enable **Allow External Programs**.
 
+> [!NOTE]
 > Reapers Helper automatically discovers `ghostprotocol` from the running EVE Frontier process (`exefile.exe`) when open, scans fixed Windows drives (`[C-Z]:\CCP\EVE Frontier\` and `[C-Z]:\Games\CCP\EVE Frontier\`), and lets you click **Browse…** in **Connection & Identity -> GhostProtocol CLI** to pick a custom executable path (persisted in `preferences.json` under your OS user config directory). You can still set `EVE_FRONTIER_SERVER` (`stillness` by default, or `liminality`) or `GHOSTPROTOCOL_CLI` to override discovery.
 
 ### 3. Sign In & Pair

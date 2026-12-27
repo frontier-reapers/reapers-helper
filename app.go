@@ -633,6 +633,7 @@ func (a *App) loginWithScopes(scopes string) (AppState, error) {
 	a.authError = ""
 	a.mu.Unlock()
 
+	log.Print("INFO Reapers Arsenal sign-in succeeded")
 	a.sync.SetAuthenticated(true, acct.Name)
 	a.syncTelemetryAccount()
 	a.emitState()
@@ -767,6 +768,15 @@ func (a *App) ApplyUpdate() (AppState, error) {
 	err := a.updater.ApplyUpdate(ctx)
 	a.emitState()
 	return a.GetState(), err
+}
+
+// OpenArsenal opens the configured Arsenal origin in the OS default browser.
+func (a *App) OpenArsenal() error {
+	origin, err := config.ValidateOrigin(a.cfg.Origin)
+	if err != nil {
+		return err
+	}
+	return a.openExternalURL(origin)
 }
 
 // OpenUpdateRelease opens the GitHub Releases page for the pending update in the default browser.

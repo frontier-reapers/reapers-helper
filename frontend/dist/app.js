@@ -241,7 +241,11 @@
     if (!state) return;
 
     syncVersionButton(state);
-    el("origin-label").textContent = state.origin || "";
+    const originLink = el("origin-label");
+    if (state.origin) {
+      originLink.textContent = state.origin;
+      originLink.href = state.origin;
+    }
 
     const upd = state.update || {};
     const badge = el("api-badge");
@@ -1346,6 +1350,18 @@
     if (el("version-label")) {
       el("version-label").addEventListener("click", handleManualUpdateCheck);
     }
+
+    const openArsenal = async (event) => {
+      if (event.type === "auxclick" && event.button !== 1) return;
+      event.preventDefault();
+      try {
+        await api().OpenArsenal();
+      } catch (err) {
+        console.error("Could not open Reapers Arsenal:", err);
+      }
+    };
+    el("origin-label").addEventListener("click", openArsenal);
+    el("origin-label").addEventListener("auxclick", openArsenal);
 
     el("btn-login").addEventListener("click", async () => {
       try {
