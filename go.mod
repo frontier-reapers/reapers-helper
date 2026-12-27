@@ -1,6 +1,6 @@
 module github.com/frontier-reapers/reapers-helper
 
-go 1.26.12
+go 1.27.5
 
 require (
 	github.com/frontier-reapers/go-ghostprotocol v0.1.0
