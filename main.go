@@ -63,6 +63,8 @@ func main() {
 		})
 	}
 
+	prepareWindowIcon()
+
 	err = wails.Run(&options.App{
 		Title:            "Reapers Helper",
 		Width:            width,
@@ -86,7 +88,8 @@ func main() {
 			app,
 		},
 		Linux: &linux.Options{
-			Icon: appIcon,
+			Icon:        appIcon,
+			ProgramName: "reapers-helper",
 		},
 		Mac: &mac.Options{
 			About: &mac.AboutInfo{

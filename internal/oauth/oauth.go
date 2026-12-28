@@ -27,8 +27,8 @@ import (
 )
 
 // DefaultScopes are the delegated Member API scopes requested at initial sign-in.
-// Telemetry scopes are deliberately excluded; see UpgradedScopes.
-const DefaultScopes = "account:read map:read map:write killboard:read killboard:write fittings:read fittings:write intel:read intel:write industry:write"
+// Telemetry scopes and unused read scopes are deliberately excluded; see UpgradedScopes.
+const DefaultScopes = "account:read map:read map:write killboard:write fittings:write intel:write industry:write"
 
 // TelemetryScopes are the opt-in scopes required for presence/proximity and redacted error telemetry.
 // They are requested only when the user enables the feature (scope upgrade).
@@ -402,8 +402,26 @@ func (m *Manager) AccessToken(ctx context.Context) (string, error) {
 	return updated.AccessToken, nil
 }
 
+// LogoutOutcome reports the distinct local, OS keychain, and remote revocation results of Logout.
+type LogoutOutcome struct {
+	LocalSignedOut  bool   `json:"localSignedOut"`
+	KeychainCleared bool   `json:"keychainCleared"`
+	KeychainError   string `json:"keychainError,omitempty"`
+	RemoteAttempted bool   `json:"remoteAttempted"`
+	RemoteRevoked   bool   `json:"remoteRevoked"`
+	RemoteError     string `json:"remoteError,omitempty"`
+	At              string `json:"at,omitempty"`
+}
+
 // Logout revokes the stored refresh token server-side (best-effort) and clears the OS keychain.
 func (m *Manager) Logout(ctx context.Context) error {
+	_, err := m.LogoutWithOutcome(ctx)
+	return err
+}
+
+// LogoutWithOutcome revokes the stored refresh token server-side (best-effort),
+// clears the in-memory session and OS keychain, and reports each outcome separately.
+func (m *Manager) LogoutWithOutcome(ctx context.Context) (LogoutOutcome, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -416,15 +434,28 @@ func (m *Manager) Logout(ctx context.Context) error {
 		}
 	}
 
+	outcome := LogoutOutcome{
+		LocalSignedOut: true,
+		At:             m.now().UTC().Format(time.RFC3339Nano),
+	}
+
 	var revokeErr error
 	if m.session != nil && m.session.RefreshToken != "" && m.session.ClientID != "" {
+		outcome.RemoteAttempted = true
 		revokeErr = m.revokeToken(ctx, m.session.ClientID, m.session.RefreshToken)
+		if revokeErr == nil {
+			outcome.RemoteRevoked = true
+		} else {
+			outcome.RemoteError = revokeErr.Error()
+		}
 	}
 	clearErr := m.clearLocked()
-	if clearErr != nil {
-		return clearErr
+	if clearErr == nil {
+		outcome.KeychainCleared = true
+	} else {
+		outcome.KeychainError = clearErr.Error()
 	}
-	return revokeErr
+	return outcome, errors.Join(clearErr, revokeErr)
 }
 
 // TokenError represents an OAuth token endpoint error response.

@@ -214,3 +214,66 @@ func TestLogoutRevokesRemotelyAndClearsLocally(t *testing.T) {
 		t.Fatalf("expected local credentials removed, got %v", err)
 	}
 }
+
+type failingDeleteStore struct {
+	keychain.Store
+	delErr error
+}
+
+func (s failingDeleteStore) Delete(key string) error {
+	if s.delErr != nil {
+		return s.delErr
+	}
+	return s.Store.Delete(key)
+}
+
+func TestLogoutWithOutcomeReportsAllCombinations(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		revokeStatus    int
+		delErr          error
+		wantKeychainOK  bool
+		wantRemoteOK    bool
+		wantErrContains []string
+	}{
+		{name: "clean logout", revokeStatus: http.StatusOK, wantKeychainOK: true, wantRemoteOK: true},
+		{name: "remote revoke fails", revokeStatus: http.StatusInternalServerError, wantKeychainOK: true, wantRemoteOK: false, wantErrContains: []string{"500"}},
+		{name: "keychain delete fails", revokeStatus: http.StatusOK, delErr: errors.New("keyring locked"), wantKeychainOK: false, wantRemoteOK: true, wantErrContains: []string{"keyring locked"}},
+		{name: "both fail without losing either", revokeStatus: http.StatusBadGateway, delErr: errors.New("keyring denied"), wantKeychainOK: false, wantRemoteOK: false, wantErrContains: []string{"502", "keyring denied"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/oauth/revoke" {
+					w.WriteHeader(tc.revokeStatus)
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			defer srv.Close()
+
+			mem := keychain.NewMemoryStore()
+			sessRaw, _ := json.Marshal(StoredSession{
+				Origin: srv.URL, ClientID: "c1", AccessToken: "acc", RefreshToken: "ref",
+				Scope: DefaultScopes, ExpiresAt: time.Now().Add(time.Hour),
+			})
+			_ = mem.Set("oauth-session:"+srv.URL, string(sessRaw))
+			mgr := NewManager(Options{Origin: srv.URL, Store: failingDeleteStore{Store: mem, delErr: tc.delErr}, HTTPClient: srv.Client()})
+
+			outcome, err := mgr.LogoutWithOutcome(context.Background())
+			if !outcome.LocalSignedOut || !outcome.RemoteAttempted || outcome.At == "" {
+				t.Fatalf("unexpected base outcome: %+v", outcome)
+			}
+			if outcome.KeychainCleared != tc.wantKeychainOK || outcome.RemoteRevoked != tc.wantRemoteOK {
+				t.Fatalf("outcome = %+v, want keychain=%v remote=%v", outcome, tc.wantKeychainOK, tc.wantRemoteOK)
+			}
+			if len(tc.wantErrContains) == 0 && err != nil {
+				t.Fatalf("unexpected err: %v", err)
+			}
+			for _, want := range tc.wantErrContains {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("err = %v, want substring %q", err, want)
+				}
+			}
+		})
+	}
+}

@@ -19,6 +19,7 @@ type Preferences struct {
 	TelemetryPausedUntil        string       `json:"telemetryPausedUntil,omitempty"`
 	TelemetryWarningDismissedAt string       `json:"telemetryWarningDismissedAt,omitempty"`
 	TelemetryUpgradeDismissed   bool         `json:"telemetryUpgradeDismissed,omitempty"`
+	SyncPaused                  bool         `json:"syncPaused,omitempty"`
 }
 
 // DefaultPreferencesPath returns the OS-appropriate path for persisting local preferences.
