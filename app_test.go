@@ -665,7 +665,70 @@ func TestOpenArsenalUsesConfiguredOrigin(t *testing.T) {
 			if err := app.OpenArsenal(); (err != nil) != (tc.want == "") || opened != tc.want {
 				t.Fatalf("OpenArsenal() opened %q, want %q; err = %v", opened, tc.want, err)
 			}
+			opened = ""
+			wantPrivacy := ""
+			if tc.want != "" {
+				wantPrivacy = tc.want + "/privacy"
+			}
+			if err := app.OpenPrivacyNotice(); (err != nil) != (wantPrivacy == "") || opened != wantPrivacy {
+				t.Fatalf("OpenPrivacyNotice() opened %q, want %q; err = %v", opened, wantPrivacy, err)
+			}
+			opened = ""
+			wantConns := ""
+			if tc.want != "" {
+				wantConns = tc.want + "/account/connections"
+			}
+			if err := app.OpenAccountConnections(); (err != nil) != (wantConns == "") || opened != wantConns {
+				t.Fatalf("OpenAccountConnections() opened %q, want %q; err = %v", opened, wantConns, err)
+			}
 		})
+	}
+}
+
+type logoutFailDeleteStore struct {
+	keychain.Store
+	delErr error
+}
+
+func (s logoutFailDeleteStore) Delete(key string) error {
+	if s.delErr != nil {
+		return s.delErr
+	}
+	return s.Store.Delete(key)
+}
+
+func TestAppLogoutExposesDistinctOutcomeWithoutMislabeledAuthError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/oauth/revoke" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	mem := keychain.NewMemoryStore()
+	sessRaw, _ := json.Marshal(oauth.StoredSession{
+		Origin: srv.URL, ClientID: "cid", AccessToken: "tok", RefreshToken: "ref",
+		Scope: oauth.DefaultScopes, ExpiresAt: time.Now().Add(time.Hour),
+	})
+	_ = mem.Set("oauth-session:"+srv.URL, string(sessRaw))
+	cfg := config.Config{Origin: srv.URL, ProgramName: "reapers-helper", GhostScopes: "observe", PollInterval: 30 * time.Second, ClientCheckInterval: 10 * time.Second}
+	oauthMgr := oauth.NewManager(oauth.Options{Origin: srv.URL, Store: logoutFailDeleteStore{Store: mem, delErr: errors.New("keychain unavailable")}, HTTPClient: srv.Client()})
+	apiClient := arsenal.NewClient(srv.URL, oauthMgr, srv.Client())
+	ghostClient := ghost.NewClient(ghost.ResolvedCLI{Path: "/mock/gp", Exists: false}, "reapers-helper", "observe", stubRunner{})
+	app := newAppWithDeps(cfg, oauthMgr, apiClient, ghostClient, stubProc(false), nil)
+	app.emitFn = func(string, any) {}
+
+	st, err := app.Logout()
+	if err == nil {
+		t.Fatal("expected error when keychain deletion fails")
+	}
+	if st.AuthError != "" {
+		t.Fatalf("AuthError must remain empty so keychain error is not mislabeled as server revoke warning, got %q", st.AuthError)
+	}
+	if st.LastLogout == nil || !st.LastLogout.LocalSignedOut || st.LastLogout.KeychainCleared || !st.LastLogout.RemoteRevoked || st.LastLogout.KeychainError == "" {
+		t.Fatalf("unexpected LastLogout outcome: %+v", st.LastLogout)
 	}
 }
 

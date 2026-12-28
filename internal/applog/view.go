@@ -20,10 +20,11 @@ const (
 
 // View is a bounded snapshot of the tail of the log file for display in the UI.
 type View struct {
-	Path      string `json:"path"`
-	Text      string `json:"text"`
-	Truncated bool   `json:"truncated"`
-	Missing   bool   `json:"missing"`
+	Path         string `json:"path"`
+	Text         string `json:"text"`
+	RedactedText string `json:"redactedText"`
+	Truncated    bool   `json:"truncated"`
+	Missing      bool   `json:"missing"`
 }
 
 // Tail reads the last maxLines lines (at most maxBytes bytes) from path.

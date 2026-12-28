@@ -40,6 +40,7 @@ type AppState struct {
 	Connected         bool                      `json:"connected"`
 	AuthBusy          bool                      `json:"authBusy"`
 	AuthError         string                    `json:"authError,omitempty"`
+	LastLogout        *oauth.LogoutOutcome      `json:"lastLogout,omitempty"`
 	Account           *arsenal.AccountCharacter `json:"account,omitempty"`
 	GrantedScopes     []string                  `json:"grantedScopes,omitempty"`
 	CharacterMismatch bool                      `json:"characterMismatch"`
@@ -98,6 +99,7 @@ type App struct {
 	authBusy         bool
 	loginCancel      context.CancelFunc
 	authError        string
+	lastLogout       *oauth.LogoutOutcome
 	account          *arsenal.AccountCharacter
 	prefsPath        string
 	prefs            config.Preferences
@@ -132,10 +134,19 @@ func NewApp(cfg config.Config) *App {
 		CheckInterval:  cfg.UpdateCheckInterval,
 	})
 	a := newAppWithDeps(cfg, oauthMgr, apiClient, ghostClient, proc, upd)
+	a.applyPreferences(prefsPath, prefs)
+	return a
+}
+
+func (a *App) applyPreferences(prefsPath string, prefs config.Preferences) {
+	a.prefsMu.Lock()
 	a.prefsPath = prefsPath
 	a.prefs = prefs
+	a.prefsMu.Unlock()
+	if a.sync != nil {
+		a.sync.SetPaused(prefs.SyncPaused)
+	}
 	a.initTelemetry(prefs)
-	return a
 }
 
 func (a *App) initTelemetry(prefs config.Preferences) {
@@ -507,6 +518,7 @@ func (a *App) restoreSession(ctx context.Context) {
 	a.connected = true
 	a.account = acct
 	a.authError = ""
+	a.lastLogout = nil
 	a.mu.Unlock()
 	a.sync.SetAuthenticated(true, acct.Name)
 	a.syncTelemetryAccount()
@@ -540,12 +552,18 @@ func (a *App) GetState() AppState {
 	if a.telemetry != nil {
 		telSt = a.telemetry.Status()
 	}
+	var logoutCopy *oauth.LogoutOutcome
+	if a.lastLogout != nil {
+		cp := *a.lastLogout
+		logoutCopy = &cp
+	}
 	return AppState{
 		Version:           version.Version,
 		Origin:            a.cfg.Origin,
 		Connected:         a.connected,
 		AuthBusy:          a.authBusy,
 		AuthError:         a.authError,
+		LastLogout:        logoutCopy,
 		Account:           acctCopy,
 		GrantedScopes:     a.oauthMgr.GrantedScopes(),
 		CharacterMismatch: mismatch,
@@ -581,6 +599,7 @@ func (a *App) loginWithScopes(scopes string) (AppState, error) {
 	}
 	a.authBusy = true
 	a.authError = ""
+	a.lastLogout = nil
 	baseCtx := a.ctx
 	if baseCtx == nil {
 		baseCtx = context.Background()
@@ -631,6 +650,7 @@ func (a *App) loginWithScopes(scopes string) (AppState, error) {
 	a.connected = true
 	a.account = acct
 	a.authError = ""
+	a.lastLogout = nil
 	a.mu.Unlock()
 
 	log.Print("INFO Reapers Arsenal sign-in succeeded")
@@ -656,18 +676,21 @@ func (a *App) Logout() (AppState, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	err := a.oauthMgr.Logout(ctx)
+	outcome, err := a.oauthMgr.LogoutWithOutcome(ctx)
+	if outcome.KeychainError != "" {
+		log.Printf("WARN logout keychain removal: %s", outcome.KeychainError)
+	}
+	if outcome.RemoteError != "" {
+		log.Printf("WARN logout remote revoke: %s", outcome.RemoteError)
+	}
 
 	a.mu.Lock()
 	a.connected = false
 	a.account = nil
 	a.authBusy = false
-	if err != nil {
-		log.Printf("WARN logout revoke: %v", err)
-		a.authError = "Logged out locally (server revoke warning: " + err.Error() + ")"
-	} else {
-		a.authError = ""
-	}
+	a.authError = ""
+	logoutCopy := outcome
+	a.lastLogout = &logoutCopy
 	a.mu.Unlock()
 
 	a.sync.SetAuthenticated(false, "")
@@ -706,9 +729,14 @@ func (a *App) SelectGameCharacter(name string) AppState {
 	return a.GetState()
 }
 
-// SetSyncPaused pauses or resumes background syncing.
+// SetSyncPaused pauses or resumes background syncing and persists the choice across restarts.
 func (a *App) SetSyncPaused(paused bool) AppState {
+	a.prefsMu.Lock()
+	a.prefs.SyncPaused = paused
+	savePrefsBestEffort(a.prefsPath, a.prefs)
+	a.prefsMu.Unlock()
 	a.sync.SetPaused(paused)
+	a.emitState()
 	return a.GetState()
 }
 
@@ -777,6 +805,24 @@ func (a *App) OpenArsenal() error {
 		return err
 	}
 	return a.openExternalURL(origin)
+}
+
+// OpenPrivacyNotice opens the configured Arsenal origin's /privacy notice in the OS default browser.
+func (a *App) OpenPrivacyNotice() error {
+	origin, err := config.ValidateOrigin(a.cfg.Origin)
+	if err != nil {
+		return err
+	}
+	return a.openExternalURL(origin + "/privacy")
+}
+
+// OpenAccountConnections opens the configured Arsenal origin's /account/connections page in the OS default browser.
+func (a *App) OpenAccountConnections() error {
+	origin, err := config.ValidateOrigin(a.cfg.Origin)
+	if err != nil {
+		return err
+	}
+	return a.openExternalURL(origin + "/account/connections")
 }
 
 // OpenUpdateRelease opens the GitHub Releases page for the pending update in the default browser.

@@ -97,6 +97,8 @@ func createIconForSize(w, h int) uintptr {
 	return hIcon
 }
 
+func prepareWindowIcon() {}
+
 // applyWindowIcon attaches small and large application icons directly to the
 // Wails main window via WM_SETICON so icons still appear in non-packaged builds
 // (such as plain `go build` or `wails dev`) and both ICON_SMALL/ICON_BIG are set.

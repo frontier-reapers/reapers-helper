@@ -83,3 +83,58 @@ func TestAppLogsCaptureClientErrorsAndAreReadable(t *testing.T) {
 		t.Fatalf("GetLogs = %+v, %v", view, err)
 	}
 }
+
+func TestAppGetLogsProvidesRawAndRedactedText(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "reapers-helper.log")
+	t.Setenv(applog.EnvLogFile, logPath)
+	cleanup, err := applog.Setup(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	app := newDiagnosticsApp(t, false)
+	app.mu.Lock()
+	app.account = &arsenal.AccountCharacter{Name: "Zedra Vanguard"}
+	app.mu.Unlock()
+
+	bearerToken := "synthetic_" + "bearer_" + "123456"
+	jwtToken := strings.Join([]string{"eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJ1c2VyMTIzNDU2Nzg5MCJ9", "signature1234567890"}, ".")
+	opaqueToken := "abcd1234" + "efgh5678" + "ijkl9012" + "mnop3456qr"
+	wallet := "0x" + strings.Repeat("1", 40)
+
+	sensitive := []string{
+		"Zedra Vanguard",
+		"SecretPilot",
+		"alice",
+		"bob",
+		"pilot@example.test",
+		wallet,
+		bearerToken,
+		jwtToken,
+		opaqueToken,
+		"203.0.113.42",
+		"2001:db8::1",
+	}
+	msg := `sync Zedra Vanguard pilot "SecretPilot" win=C:\Users\alice\AppData unix=/home/bob/config email=pilot@example.test wallet=` +
+		wallet + ` auth=Bearer ` + bearerToken + ` jwt=` + jwtToken + ` tok=` + opaqueToken + ` ip4=203.0.113.42 ip6=2001:db8::1`
+	if err := app.LogClientError(msg); err != nil {
+		t.Fatal(err)
+	}
+
+	view, err := app.GetLogs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(view.Text, "Zedra Vanguard") || !strings.Contains(view.Text, "203.0.113.42") {
+		t.Fatalf("raw log Text must retain troubleshooting details, got %q", view.Text)
+	}
+	if !strings.Contains(view.RedactedText, "## REDACTED ##") {
+		t.Fatalf("RedactedText must contain redaction marker, got %q", view.RedactedText)
+	}
+	for _, s := range sensitive {
+		if strings.Contains(view.RedactedText, s) {
+			t.Errorf("RedactedText leaked %q: %s", s, view.RedactedText)
+		}
+	}
+}

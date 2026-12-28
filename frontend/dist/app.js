@@ -45,6 +45,9 @@
   let lastRenderedNoticeSig = "";
   let lastRenderedNoticeKey = "";
   let dismissedUpdateVersion = "";
+  let dismissedLogoutAt = "";
+  let latestLogsView = null;
+  let logsViewMode = "raw";
   const UPDATE_CHECK_DEBOUNCE_MS = 5000;
   let updateCheckInFlight = false;
   let updateCheckCooldownUntil = 0;
@@ -265,7 +268,10 @@
     el("btn-logout").hidden = !state.connected;
     el("btn-cancel-login").hidden = !state.authBusy;
 
-    if (state.connected) transientAuthError = "";
+    if (state.connected) {
+      transientAuthError = "";
+      dismissedLogoutAt = "";
+    }
 
     const walletEl = el("wallet-value");
     const subCharEl = el("submission-char-value");
@@ -365,6 +371,14 @@
     const btnSyncNow = el("btn-sync-now");
     btnSyncNow.disabled = !!(sync.syncing || circuitOpen);
     btnSyncNow.title = circuitOpen ? "Circuit breaker open — click Re-arm to retry" : "";
+    const syncScopeHint = el("sync-scope-hint");
+    if (syncScopeHint) {
+      syncScopeHint.textContent =
+        "Pause Sync stops background gameplay uploads (survives restart). Manual Fit/SITREP actions and Telemetry Status are controlled separately. " +
+        (state.minimizeToTray
+          ? "Closing the window minimizes to tray — use Quit to exit."
+          : "Closing the window exits Reapers Helper.");
+    }
 
     const worldEl = el("world-value");
     const worldLabel = sync.activeWorldName || sync.activeWorldId;
@@ -723,6 +737,66 @@
       });
     }
 
+    const lo = state.lastLogout;
+    if (!state.connected && lo && lo.at && lo.at !== dismissedLogoutAt) {
+      const parts = [];
+      parts.push(lo.localSignedOut ? "Local session cleared." : "Local session clear pending.");
+      parts.push(
+        lo.keychainCleared
+          ? "OS keychain token removed."
+          : `OS keychain removal FAILED (${lo.keychainError || "unknown error"}).`
+      );
+      if (!lo.remoteAttempted) {
+        parts.push("Server revocation skipped (no stored refresh token).");
+      } else if (lo.remoteRevoked) {
+        parts.push("Server OAuth grant revoked.");
+      } else {
+        parts.push(`Server revocation FAILED (${lo.remoteError || "unknown error"}) — revoke in Arsenal Connected Apps.`);
+      }
+      parts.push("Past submissions, any stored presence row, and local logs/preferences were not removed.");
+
+      let kind = "info";
+      let title = "Signed out";
+      if (!lo.keychainCleared) {
+        kind = "error";
+        title = "Signed out locally — OS keychain removal failed";
+      } else if (lo.remoteAttempted && !lo.remoteRevoked) {
+        kind = "warn";
+        title = "Signed out locally — server revocation failed";
+      }
+
+      const actions = [];
+      if (lo.remoteAttempted && !lo.remoteRevoked) {
+        actions.push({
+          label: "Manage Connected Apps",
+          primary: true,
+          onClick: async () => {
+            try {
+              await api().OpenAccountConnections();
+            } catch (err) {
+              logClientError(`open account connections failed: ${err}`);
+            }
+          },
+        });
+      }
+      actions.push({ label: "Data & Privacy", onClick: () => openPrivacyModal() });
+      actions.push({
+        label: "Dismiss",
+        onClick: () => {
+          dismissedLogoutAt = lo.at;
+          renderNotices(latestState);
+        },
+      });
+      notices.push({
+        key: `logout-outcome:${lo.at}`,
+        priority: kind === "error" ? 95 : (kind === "warn" ? 85 : 55),
+        kind,
+        title,
+        detail: parts.join(" "),
+        actions,
+      });
+    }
+
     const syncErr = sync.lastError || transientSyncError;
     if (syncErr && !sync.circuitOpen) {
       const actions = !sync.lastError && transientSyncError
@@ -832,9 +906,13 @@
         key: "telemetry-warning",
         priority: 65,
         kind: "telemetry-warn",
-        title: "Reapers Arsenal is using your In-Game Location (EVE Frontier solar system — never GPS or real-world location) to provide a proximity warning system to reduce friendly-fire incidents. If you wish to opt out, click 'Pause Status' below.",
-        detail: "",
+        title: "Reapers Arsenal is receiving your live In-Game Location (EVE Frontier solar system — never GPS) for same-system proximity warnings.",
+        detail: "Click Pause Status below to pause live sharing (timed or indefinite; survives restart). Pausing hides live status without withdrawing consent or erasing records — open Data & Privacy to revoke grants, withdraw consent, or request deletion.",
         actions: [
+          {
+            label: "Data & Privacy",
+            onClick: () => openPrivacyModal(),
+          },
           {
             label: "Dismiss",
             onClick: async () => render(await api().DismissTelemetryWarning()),
@@ -1206,6 +1284,238 @@
     el("settings-modal").hidden = true;
   }
 
+  function initInfoToggletips() {
+    const triggers = Array.from(document.querySelectorAll("[interestfor]"));
+    if (!triggers.length) return;
+
+    // Where popover="hint" is unsupported (e.g. WebKitGTK/Safari), switch toggletips
+    // to popover="auto" on beforetoggle so light-dismiss and Escape work cleanly.
+    const probe = document.createElement("div");
+    if ("popover" in probe) {
+      probe.popover = "hint";
+      if (probe.popover !== "hint") {
+        document.addEventListener(
+          "beforetoggle",
+          (e) => {
+            const target = e.target;
+            if (
+              e.newState === "open" &&
+              target &&
+              target.getAttribute &&
+              target.getAttribute("popover") === "hint" &&
+              target.id &&
+              document.querySelector(`[popovertarget="${CSS.escape(target.id)}"]`)
+            ) {
+              target.popover = "auto";
+            }
+          },
+          true
+        );
+      }
+    }
+
+    // Keep aria-expanded synced with the popover's actual open/closed state.
+    document.addEventListener(
+      "toggle",
+      (e) => {
+        const target = e.target;
+        if (!target || !target.id) return;
+        const expanded = e.newState === "open";
+        document.querySelectorAll(`[interestfor="${CSS.escape(target.id)}"]`).forEach((btn) => {
+          btn.setAttribute("aria-expanded", String(expanded));
+        });
+      },
+      true
+    );
+
+    // Hover/focus fallback where native interest invokers are not yet available.
+    if (!("interestForElement" in HTMLButtonElement.prototype)) {
+      triggers.forEach((btn) => {
+        const target = el(btn.getAttribute("interestfor"));
+        if (!target || typeof target.showPopover !== "function") return;
+        let hideTimer = 0;
+        const cancelHide = () => {
+          if (hideTimer) {
+            clearTimeout(hideTimer);
+            hideTimer = 0;
+          }
+        };
+        const show = () => {
+          cancelHide();
+          try {
+            if (!target.matches(":popover-open")) {
+              try {
+                target.showPopover({ source: btn });
+              } catch {
+                target.showPopover();
+              }
+            }
+          } catch {}
+        };
+        const scheduleHide = () => {
+          cancelHide();
+          hideTimer = setTimeout(() => {
+            hideTimer = 0;
+            try {
+              if (target.matches(":popover-open")) target.hidePopover();
+            } catch {}
+          }, 180);
+        };
+        btn.addEventListener("mouseenter", show);
+        btn.addEventListener("mouseleave", scheduleHide);
+        btn.addEventListener("focus", show);
+        btn.addEventListener("blur", scheduleHide);
+        target.addEventListener("mouseenter", cancelHide);
+        target.addEventListener("mouseleave", scheduleHide);
+        target.addEventListener("focusin", cancelHide);
+        target.addEventListener("focusout", (e) => {
+          if (!target.contains(e.relatedTarget) && e.relatedTarget !== btn) {
+            scheduleHide();
+          }
+        });
+      });
+    }
+  }
+
+  function closePopoverMenu(menuId) {
+    const menu = el(menuId);
+    if (!menu) return;
+    try {
+      if (menu.matches(":popover-open") && typeof menu.hidePopover === "function") {
+        menu.hidePopover();
+      }
+    } catch {}
+  }
+
+  function initPopupMenu(triggerId, menuId) {
+    const trigger = el(triggerId);
+    const menu = el(menuId);
+    if (!trigger || !menu) return;
+    const list = menu.querySelector('[focusgroup~="menu"]');
+    const items = () =>
+      list
+        ? Array.from(list.querySelectorAll("button.app-menu-item")).filter((b) => !b.disabled)
+        : [];
+
+    let openedByPointer = false;
+    let enterFirstOnOpen = false;
+
+    const toggleMenu = () => {
+      try {
+        try {
+          menu.togglePopover({ source: trigger });
+        } catch {
+          menu.togglePopover();
+        }
+      } catch {}
+    };
+
+    trigger.addEventListener("pointerdown", () => {
+      openedByPointer = true;
+    });
+
+    if (!("commandForElement" in HTMLButtonElement.prototype)) {
+      trigger.addEventListener("click", () => {
+        if (!openedByPointer) enterFirstOnOpen = true;
+        toggleMenu();
+      });
+    } else {
+      trigger.addEventListener("click", () => {
+        if (!openedByPointer) enterFirstOnOpen = true;
+      });
+    }
+
+    trigger.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        openedByPointer = false;
+        enterFirstOnOpen = true;
+        try {
+          if (!menu.matches(":popover-open")) {
+            try {
+              menu.showPopover({ source: trigger });
+            } catch {
+              menu.showPopover();
+            }
+          } else {
+            const first = items()[0];
+            if (first) first.focus();
+          }
+        } catch {}
+      }
+    });
+
+    menu.addEventListener("toggle", (e) => {
+      const open = e.newState === "open";
+      trigger.setAttribute("aria-expanded", String(open));
+      if (open) {
+        if (enterFirstOnOpen && !openedByPointer) {
+          const first = items()[0];
+          if (first) first.focus();
+        }
+      }
+      openedByPointer = false;
+      enterFirstOnOpen = false;
+    });
+
+    if (list && !("focusGroup" in HTMLElement.prototype)) {
+      list.setAttribute("role", "menu");
+      items().forEach((item) => {
+        if (!item.hasAttribute("role")) item.setAttribute("role", "menuitem");
+      });
+      list.addEventListener(
+        "keydown",
+        (e) => {
+          if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+          const all = items();
+          if (!all.length) return;
+          const current = all.indexOf(document.activeElement);
+          const next =
+            e.key === "Home"
+              ? 0
+              : e.key === "End"
+                ? all.length - 1
+                : current < 0
+                  ? 0
+                  : (current + (e.key === "ArrowUp" ? -1 : 1) + all.length) % all.length;
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          all[next].focus({ preventScroll: true });
+        },
+        true
+      );
+    }
+
+    menu.addEventListener("keydown", (e) => {
+      if (e.key === "Tab") {
+        closePopoverMenu(menuId);
+      }
+    });
+
+    menu.addEventListener("click", (e) => {
+      if (e.target && e.target.closest && e.target.closest(".app-menu-item")) {
+        closePopoverMenu(menuId);
+      }
+    });
+  }
+
+  function openPrivacyModal() {
+    document.querySelectorAll(".info-popover[popover]").forEach((pop) => {
+      try {
+        if (pop.matches && pop.matches(":popover-open") && typeof pop.hidePopover === "function") {
+          pop.hidePopover();
+        }
+      } catch {}
+    });
+    const modal = el("privacy-modal");
+    if (modal) modal.hidden = false;
+  }
+
+  function closePrivacyModal() {
+    const modal = el("privacy-modal");
+    if (modal) modal.hidden = true;
+  }
+
   let windowSaveTimer = 0;
   function saveWindowStateSoon() {
     clearTimeout(windowSaveTimer);
@@ -1260,24 +1570,51 @@
     }
   }
 
+  function formatLogText(view, redacted) {
+    if (!view || view.missing) return "";
+    const prefix = view.truncated ? "… (older entries omitted)\n" : "";
+    const body = redacted ? (view.redactedText || "") : (view.text || "");
+    return prefix + (body || "(log is empty)");
+  }
+
+  function renderLogsPreview() {
+    const textEl = el("logs-text");
+    const rawBtn = el("btn-logs-view-raw");
+    const redactedBtn = el("btn-logs-view-redacted");
+    const isRedacted = logsViewMode === "redacted";
+    if (rawBtn) {
+      rawBtn.classList.toggle("is-active", !isRedacted);
+      rawBtn.setAttribute("aria-checked", String(!isRedacted));
+    }
+    if (redactedBtn) {
+      redactedBtn.classList.toggle("is-active", isRedacted);
+      redactedBtn.setAttribute("aria-checked", String(isRedacted));
+    }
+    if (!latestLogsView) return;
+    if (latestLogsView.missing) {
+      textEl.textContent = "No log file has been written yet.";
+      return;
+    }
+    textEl.textContent = formatLogText(latestLogsView, isRedacted);
+    textEl.scrollTop = textEl.scrollHeight;
+  }
+
   async function loadLogs() {
     const textEl = el("logs-text");
     textEl.textContent = "Loading…";
     try {
       const view = await api().GetLogs();
+      latestLogsView = view;
       el("logs-path").textContent = view.path || "";
-      if (view.missing) {
-        textEl.textContent = "No log file has been written yet.";
-        return;
-      }
-      textEl.textContent = (view.truncated ? "… (older entries omitted)\n" : "") + (view.text || "(log is empty)");
-      textEl.scrollTop = textEl.scrollHeight;
+      renderLogsPreview();
     } catch (err) {
+      latestLogsView = null;
       textEl.textContent = `Could not read the log file: ${err}`;
     }
   }
 
   function closeLogs() {
+    closePopoverMenu("logs-menu");
     el("logs-modal").hidden = true;
   }
 
@@ -1332,6 +1669,9 @@
   async function init() {
     applyUIScale(loadSavedUIScale());
     setDefaultSitrepTime();
+    initInfoToggletips();
+    initPopupMenu("btn-app-menu", "app-menu");
+    initPopupMenu("btn-logs-menu", "logs-menu");
 
     window.addEventListener("keydown", (e) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
@@ -1380,9 +1720,17 @@
     el("btn-logout").addEventListener("click", async () => {
       try {
         transientAuthError = "";
+        dismissedLogoutAt = "";
         const st = await api().Logout();
         render(st);
       } catch (err) {
+        try {
+          const st = await api().GetState();
+          if (st && st.lastLogout) {
+            render(st);
+            return;
+          }
+        } catch {}
         transientAuthError = String(err);
         renderNotices(latestState);
       }
@@ -1646,12 +1994,64 @@
     window.addEventListener("resize", saveWindowStateSoon);
     window.addEventListener("blur", saveWindowStateSoon);
 
+    if (el("btn-privacy")) el("btn-privacy").addEventListener("click", openPrivacyModal);
+    if (el("btn-privacy-close")) el("btn-privacy-close").addEventListener("click", closePrivacyModal);
+    if (el("btn-privacy-done")) el("btn-privacy-done").addEventListener("click", closePrivacyModal);
+    if (el("privacy-modal")) {
+      el("privacy-modal").addEventListener("click", (e) => {
+        if (e.target === el("privacy-modal")) closePrivacyModal();
+      });
+    }
+    document.querySelectorAll(".js-open-privacy").forEach((btn) => {
+      btn.addEventListener("click", openPrivacyModal);
+    });
+    document.querySelectorAll(".js-open-arsenal-privacy").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api().OpenPrivacyNotice();
+        } catch (err) {
+          logClientError(`open privacy notice failed: ${err}`);
+        }
+      });
+    });
+    document.querySelectorAll(".js-open-account-connections").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await api().OpenAccountConnections();
+        } catch (err) {
+          logClientError(`open account connections failed: ${err}`);
+        }
+      });
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && el("privacy-modal") && !el("privacy-modal").hidden) closePrivacyModal();
+    });
+
     el("btn-logs").addEventListener("click", () => {
       el("logs-modal").hidden = false;
       loadLogs();
     });
+    if (el("btn-logs-view-raw")) {
+      el("btn-logs-view-raw").addEventListener("click", () => {
+        logsViewMode = "raw";
+        renderLogsPreview();
+      });
+    }
+    if (el("btn-logs-view-redacted")) {
+      el("btn-logs-view-redacted").addEventListener("click", () => {
+        logsViewMode = "redacted";
+        renderLogsPreview();
+      });
+    }
     el("btn-logs-refresh").addEventListener("click", loadLogs);
-    el("btn-logs-copy").addEventListener("click", (e) => copyText(el("logs-text").textContent, e.currentTarget));
+    el("btn-logs-copy-redacted").addEventListener("click", (e) => {
+      if (!latestLogsView || latestLogsView.missing) return;
+      copyText(formatLogText(latestLogsView, true), e.currentTarget);
+    });
+    el("btn-logs-copy-raw").addEventListener("click", (e) => {
+      if (!latestLogsView || latestLogsView.missing) return;
+      copyText(formatLogText(latestLogsView, false), e.currentTarget);
+    });
     el("btn-logs-close").addEventListener("click", closeLogs);
     el("btn-logs-folder").addEventListener("click", async () => {
       try {

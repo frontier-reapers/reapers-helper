@@ -24,9 +24,21 @@
       <button id="btn-login" class="btn btn-primary" type="button">Log In</button>
       <button id="btn-cancel-login" class="btn btn-secondary" type="button" hidden>Cancel Sign-In</button>
       <button id="btn-logout" class="btn btn-secondary" type="button" hidden>Log Out</button>
-      <button id="btn-settings" class="btn btn-secondary" type="button" title="Change Reapers Helper settings" aria-label="Settings">Settings</button>
-      <button id="btn-logs" class="btn btn-secondary" type="button" title="Show the Reapers Helper log file" aria-label="Show logs">Logs</button>
-      <button id="btn-quit" class="btn btn-danger" type="button" title="Quit Reapers Helper completely" aria-label="Quit Reapers Helper">Quit</button>
+      <button id="btn-app-menu" class="btn btn-secondary icon-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Menu" title="Menu (Privacy, Settings, Logs, Quit)" commandfor="app-menu" command="toggle-popover">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"></path>
+          <circle cx="12" cy="12" r="3"></circle>
+        </svg>
+      </button>
+      <div id="app-menu" popover="auto" class="app-menu-popover">
+        <div focusgroup="menu nomemory" aria-labelledby="btn-app-menu" class="app-menu-list">
+          <button id="btn-privacy" class="app-menu-item" type="button">Data &amp; Privacy</button>
+          <button id="btn-settings" class="app-menu-item" type="button">Settings</button>
+          <button id="btn-logs" class="app-menu-item" type="button">Logs</button>
+          <hr aria-hidden="true">
+          <button id="btn-quit" class="app-menu-item app-menu-danger" type="button">Quit</button>
+        </div>
+      </div>
     </div>
   </header>
 
@@ -86,6 +98,8 @@
           <dd class="inline-row control-row">
             <select id="game-char-select" class="select-compact" aria-label="Local EVE Frontier Character" disabled></select>
             <button id="btn-pair" class="btn btn-secondary btn-sm" type="button" hidden>Pair (observe)</button>
+            <button id="btn-info-ghost" class="info-btn" type="button" interestfor="tip-ghost" popovertarget="tip-ghost" popovertargetaction="show" aria-label="About GhostProtocol pairing and Background Sync" aria-expanded="false">i</button>
+            <div id="tip-ghost" popover="hint" role="tooltip" class="info-popover small">Read-only <code>observe</code> pairing enables Background Sync (star map, killmails, industry catalog, and mining yields including solar system when available). Live presence/proximity stays off unless opted in. <button class="link-btn js-open-privacy" type="button">Data &amp; Privacy</button></div>
           </dd>
 
           <dt>Telemetry Status</dt>
@@ -100,6 +114,8 @@
             <button id="btn-enable-telemetry" class="btn btn-primary btn-sm" type="button" hidden>Enable Telemetry</button>
             <button id="btn-rearm-telemetry" class="btn btn-primary btn-sm" type="button" hidden>Re-arm Telemetry</button>
             <span id="telemetry-status-badge" class="badge badge-off">Offline</span>
+            <button id="btn-info-telemetry" class="info-btn" type="button" interestfor="tip-telemetry" popovertarget="tip-telemetry" popovertargetaction="show" aria-label="About Telemetry Status and Pause Status" aria-expanded="false">i</button>
+            <div id="tip-telemetry" popover="hint" role="tooltip" class="info-popover small">Pause Status sends a paused status and stops live presence/proximity (survives restart until resumed or timer expires). Does not pause Background Sync.</div>
           </dd>
         </dl>
       </div>
@@ -161,6 +177,7 @@
           <div class="counter"><span id="cnt-kills" class="mono">0</span><small>Killmails</small></div>
           <div class="counter"><span id="cnt-mining" class="mono">0</span><small>Mining</small></div>
         </div>
+        <p id="sync-scope-hint" class="field-hint sync-scope-hint muted small">Pause Sync stops background gameplay uploads (survives restart). Manual Fit/SITREP actions and Telemetry Status are controlled separately.</p>
       </div>
     </section>
 
@@ -261,18 +278,23 @@
         <h3 id="telemetry-upgrade-title">Enable Proximity &amp; Telemetry</h3>
       </div>
       <div class="settings-form">
-        <p>Reapers Helper now supports <strong>opt-in</strong> presence, same-system friendly-fire proximity warnings, and redacted error diagnostics:</p>
+        <p>Reapers Helper supports <strong>opt-in</strong> live presence, same-system friendly-fire proximity warnings, and user-approved redacted error diagnostics:</p>
         <ul class="small">
-          <li>Shares your <strong>Online / Offline / Paused</strong> status and <strong>In-Game Location</strong> (current EVE Frontier solar system only — never real-world or GPS location, and no location history). Automatically goes Offline after 12 minutes without a heartbeat.</li>
+          <li><strong>Live Presence &amp; Proximity (opt-in):</strong> Shares your <strong>Online / Offline / Paused</strong> status and current EVE Frontier solar system only (never real-world or GPS location; single current record per character, no location history). Appears Offline after 12 minutes without a heartbeat; <strong>Pause Status</strong> hides live status in Admin &amp; proximity while the server keeps your last stored system until overwritten or removed. Requires <em>both</em> <code>telemetry:write</code> and <code>proximity:read</code> plus recorded server consent — if you narrow the grant, live presence stays off.</li>
           <li>Shows other opted-in tribe members in the <strong>same system (0 ly)</strong> and highlights ships visible on grid via read-only <code>observe</code>.</li>
-          <li>Offers to send deduplicated, redacted failure reports (up to 24/hour; names, paths, emails, wallets, tokens, and IPs replaced with <code>## REDACTED ##</code>) visible only to the Super-Admin.</li>
-          <li><strong>Permissions:</strong> choosing Enable opens your browser on a second Reapers Arsenal consent screen asking for two extra permissions, <code>telemetry:write</code> and <code>proximity:read</code>. Nothing is shared until you grant <em>both</em> and your consent is recorded; if you narrow the grant, sharing stays off.</li>
-          <li>You can pause in-game location and status sharing for 1 hour, 1 day, 1 week, or indefinitely at any time with <strong>Pause Status</strong>.</li>
+          <li><strong>Redacted Diagnostic Reports:</strong> Requires <code>telemetry:write</code> and your explicit <strong>Send</strong> click per report (does <em>not</em> require <code>proximity:read</code> or presence consent). Up to 24/hour; names, paths, emails, wallets, tokens, and IPs are replaced with <code>## REDACTED ##</code>. Accessible to SuperAdmin and specifically delegated triage tools; expires after 30 days (addressed) or 90 days (open) from last occurrence.</li>
+          <li><strong>Separate from Background Sync:</strong> Background gameplay sync (including mining yields, which may include your current solar system when available) and manual SITREPs have their own permissions and <strong>Pause Sync</strong> control.</li>
+          <li><strong>Pausing vs withdrawing consent:</strong> <strong>Pause Status</strong> pauses live sharing (1 hour, 1 day, 1 week, or indefinitely; survives restart) without withdrawing consent or erasing stored records.</li>
         </ul>
         <div class="btn-group">
           <button id="btn-telemetry-upgrade-accept" class="btn btn-primary" type="button">Enable &amp; Review Permissions</button>
           <button id="btn-telemetry-upgrade-later" class="btn btn-secondary" type="button">Not Now</button>
         </div>
+        <p class="modal-links muted small">
+          <button class="link-btn js-open-privacy" type="button">Data &amp; Privacy</button>
+          ·
+          <button id="btn-telemetry-privacy-notice" class="link-btn js-open-arsenal-privacy" type="button">Arsenal Privacy Notice</button>
+        </p>
       </div>
     </div>
   </div>
@@ -318,6 +340,7 @@
           <span>Minimize to the system tray when the window is closed</span>
         </label>
         <p class="muted small">Longer intervals use less CPU and memory. Settings are saved to the file shown above.</p>
+        <p class="muted small">Eligible release builds automatically check GitHub Releases every 4 hours (click the version pill to check manually; set <code>REAPERS_HELPER_AUTO_UPDATE=false</code> to disable automatic checks). Installation always requires confirmation.</p>
         <div class="btn-group">
           <button id="btn-settings-save" class="btn btn-primary" type="submit">Save</button>
           <button id="btn-settings-reset" class="btn btn-secondary" type="button">Reset to defaults</button>
@@ -328,6 +351,58 @@
     </div>
   </div>
 
+  <div id="privacy-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="privacy-title">
+    <div class="modal-card modal-card-privacy">
+      <div class="modal-head">
+        <div>
+          <h3 id="privacy-title">Data &amp; Privacy</h3>
+          <span class="muted small">Separate controls for sync, presence, diagnostics, and updates</span>
+        </div>
+        <button id="btn-privacy-close" class="btn btn-secondary btn-sm" type="button">Close</button>
+      </div>
+      <div class="settings-form privacy-body">
+        <section class="privacy-section">
+          <h4>What leaves this device &amp; controls</h4>
+          <dl class="privacy-dl small">
+            <dt>Background Sync (<code>Pause Sync</code>, survives restart)</dt>
+            <dd>Star-map systems, surveys, gates, killmails, industry catalog, and mining yields (mining yields may include your current solar system when available). Controlled by <code>map:read</code>, <code>map:write</code>, <code>killboard:write</code>, and <code>industry:write</code>.</dd>
+
+            <dt>Manual Submissions</dt>
+            <dd>Ship Fits (<code>fittings:write</code>) and Intel SITREPs (<code>intel:write</code>, attaches current solar system record ID when available). Triggered only when you submit.</dd>
+
+            <dt>Live Presence &amp; Proximity (<code>Pause Status</code>, survives restart)</dt>
+            <dd>Opt-in only. Requires <em>both</em> <code>telemetry:write</code> and <code>proximity:read</code> plus recorded server consent. Timed pauses auto-resume; indefinite pauses stay paused until <strong>Resume Status</strong>. Single current row per character (no location history); appears offline after 12 minutes; pausing hides live status in Admin &amp; proximity while keeping the last stored system on the server.</dd>
+
+            <dt>Redacted Error Reports</dt>
+            <dd>Requires <code>telemetry:write</code> and explicit <strong>Send</strong> per report (not <code>proximity:read</code> or presence consent). Scrubbed with <code>## REDACTED ##</code>. Accessible to SuperAdmin and specifically delegated triage tools; expires after 30 days (addressed) or 90 days (open) from last occurrence.</dd>
+
+            <dt>Update Checks</dt>
+            <dd>Eligible release builds check GitHub Releases every 4 hours (sending the Helper version in <code>User-Agent</code>). Installation requires clicking <strong>Accept &amp; Update</strong> or <strong>Update Now</strong>. Click the version badge to check manually; set <code>REAPERS_HELPER_AUTO_UPDATE=false</code> to disable automatic checks.</dd>
+
+            <dt>Closing vs Quitting</dt>
+            <dd>Closing the window minimizes to the system tray by default (configurable in Settings); background loops keep running until you click <strong>Quit</strong> or quit from the tray menu.</dd>
+          </dl>
+        </section>
+
+        <section class="privacy-section">
+          <h4>Pause vs Log Out vs Consent Withdrawal &amp; Deletion</h4>
+          <ul class="small">
+            <li><strong>Pause Status:</strong> Temporarily or indefinitely pauses live presence/proximity (survives restart); does not withdraw consent or delete stored records.</li>
+            <li><strong>Log Out:</strong> Signs out locally, removes the OS keychain token, and requests RFC 7009 server revocation; does not delete past submissions, stored presence row, or local logs/preferences.</li>
+            <li><strong>Revoke OAuth Grant:</strong> Open <strong>Connected Apps</strong> in Reapers Arsenal to revoke Reapers Helper's grant at any time.</li>
+            <li><strong>Withdraw Consent / Request Deletion:</strong> Delete your account in Reapers Arsenal or send a private Discord DM to the operator (<code>scetrov</code>, per Arsenal's privacy notice) to remove your stored presence row and reset consent. Cloudflare manages provider recovery backups.</li>
+          </ul>
+        </section>
+
+        <div class="btn-group">
+          <button id="btn-privacy-arsenal" class="btn btn-primary btn-sm js-open-arsenal-privacy" type="button">Arsenal Privacy Notice</button>
+          <button id="btn-privacy-connections" class="btn btn-secondary btn-sm js-open-account-connections" type="button">Manage Connected Apps</button>
+          <button id="btn-privacy-done" class="btn btn-secondary btn-sm" type="button">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="logs-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="logs-title">
     <div class="modal-card modal-card-wide">
       <div class="modal-head">
@@ -335,13 +410,35 @@
           <h3 id="logs-title">Reapers Helper Logs</h3>
           <span id="logs-path" class="mono muted small"></span>
         </div>
-        <div class="btn-group">
-          <button id="btn-logs-refresh" class="btn btn-secondary btn-sm" type="button">Refresh</button>
-          <button id="btn-logs-copy" class="btn btn-secondary btn-sm" type="button">Copy</button>
-          <button id="btn-logs-folder" class="btn btn-secondary btn-sm" type="button">Open Folder</button>
-          <button id="btn-logs-close" class="btn btn-secondary btn-sm" type="button">Close</button>
+        <div class="btn-group logs-actions">
+          <button id="btn-logs-copy-redacted" class="btn btn-primary btn-sm" type="button" title="Copies redacted log text with names, paths, emails, wallets, tokens, and IPs replaced with ## REDACTED ##">Copy Redacted</button>
+          <button id="btn-logs-menu" class="btn btn-secondary btn-sm icon-btn-sm" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Log options" title="Log options" commandfor="logs-menu" command="toggle-popover">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+          </button>
+          <div id="logs-menu" popover="auto" class="app-menu-popover">
+            <div focusgroup="menu nomemory" aria-labelledby="btn-logs-menu" class="app-menu-list">
+              <div role="group" aria-label="Log preview mode">
+                <button id="btn-logs-view-raw" class="app-menu-item app-menu-checkable" type="button" role="menuitemradio" aria-checked="true">Preview: Raw</button>
+                <button id="btn-logs-view-redacted" class="app-menu-item app-menu-checkable" type="button" role="menuitemradio" aria-checked="false">Preview: Redacted</button>
+              </div>
+              <hr aria-hidden="true">
+              <button id="btn-logs-refresh" class="app-menu-item" type="button">Refresh</button>
+              <button id="btn-logs-copy-raw" class="app-menu-item" type="button" title="Warning: copies unredacted local log text, which may contain character names and local file paths">Copy Raw (Unredacted)</button>
+              <button id="btn-logs-folder" class="app-menu-item" type="button">Open Folder</button>
+            </div>
+          </div>
+          <button id="btn-logs-close" class="btn btn-secondary btn-sm icon-btn-sm" type="button" aria-label="Close logs" title="Close">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18"></path>
+              <path d="m6 6 12 12"></path>
+            </svg>
+          </button>
         </div>
       </div>
+      <p class="logs-notice muted small">Local logs are displayed for troubleshooting and may contain character names and file paths. Use <strong>Copy Redacted</strong> (default) to replace names, paths, emails, wallets, tokens, and IPs with <code>## REDACTED ##</code> before sharing (use the Redacted preview to verify). Logs rotate at 00:00 UTC and 2 MiB, keeping 7 UTC days; click <strong>Open Folder</strong> to inspect or delete local log files.</p>
       <pre id="logs-text" class="logs-text mono" tabindex="0"></pre>
     </div>
   </div>

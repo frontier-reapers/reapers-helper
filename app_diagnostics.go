@@ -35,13 +35,19 @@ func (a *App) GetSitrepSuggestion() intel.Suggestion {
 	return a.prefill.Suggest(ctx, st.SelectedCharacter, st.CurrentSystemName)
 }
 
-// GetLogs returns the tail of the Reapers Helper log file for the Show Logs dialog.
+// GetLogs returns the tail of the Reapers Helper log file (both raw and redacted)
+// for the Show Logs dialog.
 func (a *App) GetLogs() (applog.View, error) {
 	view, err := applog.Tail(applog.DefaultPath(), applog.DefaultTailLines, applog.DefaultTailBytes)
 	if err != nil {
 		log.Printf("ERROR read log file: %v", err)
+		return view, err
 	}
-	return view, err
+	a.refreshRedactorNames()
+	if !view.Missing && a.errorReporter != nil {
+		view.RedactedText = a.errorReporter.Redactor().ScrubText(view.Text)
+	}
+	return view, nil
 }
 
 // OpenLogFolder reveals the log file's folder in the OS file manager.
