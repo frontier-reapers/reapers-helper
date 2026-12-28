@@ -2,9 +2,12 @@
 package industry
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 )
@@ -69,41 +72,75 @@ type ore struct {
 	Outputs       []oreOutput `json:"outputs"`
 }
 
+// catalogInt accepts JSON integers or exact integral JSON floats (e.g. 30.0)
+// within int64 bounds because GhostProtocol serializes some IDs as floats.
+type catalogInt int64
+
+func (v *catalogInt) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return fmt.Errorf("expected integer")
+	}
+	if i, err := strconv.ParseInt(string(trimmed), 10, 64); err == nil {
+		*v = catalogInt(i)
+		return nil
+	}
+	f, err := strconv.ParseFloat(string(trimmed), 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f {
+		return fmt.Errorf("expected integer")
+	}
+	if f < math.MinInt64 || f >= math.Exp2(63) {
+		return fmt.Errorf("integer out of range")
+	}
+	*v = catalogInt(int64(f))
+	return nil
+}
+
+func (v *catalogInt) int64Ptr() *int64 {
+	if v == nil {
+		return nil
+	}
+	n := int64(*v)
+	return &n
+}
+
 // Wire rows name only the fields needed to build public records. In particular,
 // no job, fitting, inventory, ownership or instance data can reach these DTOs.
 type recipeRow struct {
-	ID      int64     `json:"recipe_id"`
-	Name    string    `json:"name"`
-	Kind    string    `json:"kind"`
-	Seconds *float64  `json:"run_seconds"`
-	MaxRuns *float64  `json:"max_runs"`
-	Inputs  []itemRow `json:"inputs_per_run"`
-	Outputs []itemRow `json:"outputs_per_run"`
+	ID      catalogInt `json:"recipe_id"`
+	Name    string     `json:"name"`
+	Kind    string     `json:"kind"`
+	Seconds *float64   `json:"run_seconds"`
+	MaxRuns *float64   `json:"max_runs"`
+	Inputs  []itemRow  `json:"inputs_per_run"`
+	Outputs []itemRow  `json:"outputs_per_run"`
 }
 
 type itemRow struct {
-	Index      *float64 `json:"index"`
-	Name       string   `json:"name"`
-	TypeID     *int64   `json:"type_id"`
-	PerRun     *float64 `json:"per_run"`
-	Unit       string   `json:"unit"`
-	Volume     *float64 `json:"per_run_m3"`
-	Traits     []string `json:"traits"`
+	Index      *float64    `json:"index"`
+	Name       string      `json:"name"`
+	TypeID     *catalogInt `json:"type_id"`
+	PerRun     *float64    `json:"per_run"`
+	Unit       string      `json:"unit"`
+	Volume     *float64    `json:"per_run_m3"`
+	Traits     []string    `json:"traits"`
 	Qualifying []struct {
-		TypeID int64  `json:"type_id"`
-		Name   string `json:"type_name"`
+		TypeID catalogInt `json:"type_id"`
+		Name   string     `json:"type_name"`
 	} `json:"qualifying_types"`
 }
 
 func (r itemRow) public() (item, bool) {
-	return item{r.Index, r.Name, r.TypeID, r.PerRun, r.Unit}, number(r.Index) && number(r.PerRun) && text(r.Name, 4000, false) && text(r.Unit, 4000, false) && (r.TypeID == nil || catalogID(*r.TypeID))
+	typeID := r.TypeID.int64Ptr()
+	return item{r.Index, r.Name, typeID, r.PerRun, r.Unit}, number(r.Index) && number(r.PerRun) && text(r.Name, 4000, false) && text(r.Unit, 4000, false) && (typeID == nil || catalogID(*typeID))
 }
 
 func (r recipeRow) public(facility string) (schema, bool) {
-	if !catalogID(r.ID) || !text(r.Name, 4000, false) || !text(facility, 4000, false) || (r.Kind != "print" && r.Kind != "refine") || !number(r.Seconds) || !number(r.MaxRuns) || r.Inputs == nil || r.Outputs == nil || len(r.Inputs) > 100 || len(r.Outputs) > 100 {
+	id := int64(r.ID)
+	if !catalogID(id) || !text(r.Name, 4000, false) || !text(facility, 4000, false) || (r.Kind != "print" && r.Kind != "refine") || !number(r.Seconds) || !number(r.MaxRuns) || r.Inputs == nil || r.Outputs == nil || len(r.Inputs) > 100 || len(r.Outputs) > 100 {
 		return schema{}, false
 	}
-	s := schema{r.ID, r.Name, r.Kind, facility, r.Seconds, r.MaxRuns, make([]input, 0, len(r.Inputs)), make([]item, 0, len(r.Outputs))}
+	s := schema{id, r.Name, r.Kind, facility, r.Seconds, r.MaxRuns, make([]input, 0, len(r.Inputs)), make([]item, 0, len(r.Outputs))}
 	for _, row := range r.Inputs {
 		public, ok := row.public()
 		if !ok {
@@ -122,8 +159,9 @@ func (r recipeRow) public(facility string) (schema, bool) {
 		}
 		if len(row.Qualifying) <= 100 {
 			for _, q := range row.Qualifying {
-				if catalogID(q.TypeID) && text(q.Name, 4000, false) {
-					in.Qualifying = append(in.Qualifying, qualifyingType{q.TypeID, q.Name})
+				qid := int64(q.TypeID)
+				if catalogID(qid) && text(q.Name, 4000, false) {
+					in.Qualifying = append(in.Qualifying, qualifyingType{qid, q.Name})
 				}
 			}
 		}
