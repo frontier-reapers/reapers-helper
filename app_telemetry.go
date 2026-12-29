@@ -75,6 +75,24 @@ func hasCurrentTelemetryConsent(acct *arsenal.AccountCharacter) bool {
 		acct.TelemetryConsentVersion == telemetry.ConsentVersion
 }
 
+// revalidateTelemetryAccount clears no local state and sends no location. Only
+// a fresh server response for the same account can authorize a presence retry.
+func (a *App) revalidateTelemetryAccount(ctx context.Context) bool {
+	a.mu.Lock()
+	account, connected := a.account, a.connected
+	a.mu.Unlock()
+	if !connected || account == nil || account.CharacterID == "" || a.api == nil {
+		return false
+	}
+	fresh, err := a.api.GetAccountCharacter(ctx)
+	if err != nil || fresh.CharacterID != account.CharacterID || !fresh.TelemetryEligible || !hasCurrentTelemetryConsent(fresh) {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.connected && a.account == account
+}
+
 func (a *App) syncTelemetryAccount() {
 	a.mu.Lock()
 	connected := a.connected

@@ -401,6 +401,25 @@ func TestTelemetryClientEndpoints(t *testing.T) {
 	}
 }
 
+type refreshingTestToken struct {
+	refreshCalls int
+	narrowScopes bool
+}
+
+func (p *refreshingTestToken) AccessTokenHasScopes(token string, _ ...string) bool {
+	return token == "old" || !p.narrowScopes
+}
+
+func (*refreshingTestToken) AccessToken(context.Context) (string, error) { return "old", nil }
+
+func (p *refreshingTestToken) RefreshRejectedAccessToken(_ context.Context, token string) (string, error) {
+	if token != "old" {
+		return "", errors.New("unexpected rejected token")
+	}
+	p.refreshCalls++
+	return "new", nil
+}
+
 func TestIsCharacterAccessDeniedInvalidToken(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -437,7 +456,8 @@ func TestIsCharacterAccessDeniedInvalidToken(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			c := NewClient(srv.URL, staticToken("tok-123"), srv.Client())
+			tokens := &refreshingTestToken{}
+			c := NewClient(srv.URL, tokens, srv.Client())
 			_, err := c.ReportPresence(context.Background(), PresenceReportRequest{
 				Status:          "online",
 				SolarSystemID:   "30019794",
@@ -453,6 +473,13 @@ func TestIsCharacterAccessDeniedInvalidToken(t *testing.T) {
 			if got := IsCharacterAccessDenied(err); got != tc.wantDeny {
 				t.Fatalf("IsCharacterAccessDenied() = %v, want %v (err=%v)", got, tc.wantDeny, err)
 			}
+			wantRefresh := 1
+			if tc.wantDeny {
+				wantRefresh = 0
+			}
+			if tokens.refreshCalls != wantRefresh {
+				t.Fatalf("refresh attempts = %d, want %d", tokens.refreshCalls, wantRefresh)
+			}
 		})
 	}
 
@@ -464,6 +491,25 @@ func TestIsCharacterAccessDeniedInvalidToken(t *testing.T) {
 	}
 	if !IsCharacterAccessDenied(rawErr) {
 		t.Fatal("expected IsCharacterAccessDenied to inspect error_description from Raw when Description is empty")
+	}
+}
+
+func TestPresenceDoesNotReplayAfterScopeIsRemoved(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer old" {
+			t.Error("presence data was sent with a token lacking scopes")
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"invalid_token"}`))
+	}))
+	defer srv.Close()
+	tokens := &refreshingTestToken{narrowScopes: true}
+	client := NewClient(srv.URL, tokens, srv.Client())
+	_, err := client.ReportPresence(context.Background(), PresenceReportRequest{
+		Status: "online", SolarSystemID: "42", SolarSystemName: "Test system",
+	})
+	if err == nil || tokens.refreshCalls != 1 {
+		t.Fatalf("expected scope loss to block retry after one refresh, got %v, %d refreshes", err, tokens.refreshCalls)
 	}
 }
 

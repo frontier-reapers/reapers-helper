@@ -20,6 +20,14 @@ type TokenProvider interface {
 	AccessToken(ctx context.Context) (string, error)
 }
 
+type rejectedTokenRefresher interface {
+	RefreshRejectedAccessToken(ctx context.Context, rejected string) (string, error)
+}
+
+type tokenScopeChecker interface {
+	AccessTokenHasScopes(token string, scopes ...string) bool
+}
+
 const (
 	maxAPIErrorRawRunes     = 300
 	maxAPIErrorPayloadRunes = 1024
@@ -667,7 +675,7 @@ func (c *Client) SubmitSitrep(ctx context.Context, fence WorldFence, req SitrepS
 // and returns same-system online pilots when proximity:read is granted.
 func (c *Client) ReportPresence(ctx context.Context, req PresenceReportRequest) (*PresenceReportResponse, error) {
 	var out PresenceReportResponse
-	if err := c.doJSON(ctx, http.MethodPut, "/api/telemetry/presence", nil, req, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPut, "/api/telemetry/presence", nil, req, &out, "telemetry:write", "proximity:read"); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -695,30 +703,57 @@ func worldHeaders(fence WorldFence, idempotencyKey string) map[string]string {
 	return h
 }
 
-func (c *Client) doJSON(ctx context.Context, method, path string, extraHeaders map[string]string, payload any, out any) error {
+func (c *Client) doJSON(ctx context.Context, method, path string, extraHeaders map[string]string, payload any, out any, requiredScopes ...string) error {
 	tok, err := c.tokens.AccessToken(ctx)
 	if err != nil {
 		return err
 	}
 
-	var bodyReader io.Reader
-	var reqBody string
+	var body []byte
 	if payload != nil {
-		rawReq, err := json.Marshal(payload)
+		body, err = json.Marshal(payload)
 		if err != nil {
 			return fmt.Errorf("marshal request: %w", err)
 		}
-		reqBody = string(rawReq)
-		bodyReader = bytes.NewReader(rawReq)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, c.origin+path, bodyReader)
+	send := func(token string) error {
+		// Refresh may narrow scopes or race with logout. Check the token that
+		// will carry a presence update, not the scopes cached before refresh.
+		if checker, ok := c.tokens.(tokenScopeChecker); ok && len(requiredScopes) > 0 &&
+			!checker.AccessTokenHasScopes(token, requiredScopes...) {
+			return errors.New("Arsenal access token lacks the required scopes")
+		}
+		return c.doJSONWithToken(ctx, method, path, extraHeaders, body, out, token)
+	}
+	err = send(tok)
+	refresher, ok := c.tokens.(rejectedTokenRefresher)
+	var apiErr *APIError
+	if !ok || !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusUnauthorized ||
+		!strings.EqualFold(strings.TrimSpace(apiErr.Code), "invalid_token") || IsCharacterAccessDenied(err) {
+		return err
+	}
+
+	// The server explicitly rejected authentication. Replay once with the same
+	// body and headers (including idempotency keys), never on network errors.
+	fresh, refreshErr := refresher.RefreshRejectedAccessToken(ctx, tok)
+	if refreshErr != nil {
+		return fmt.Errorf("refresh rejected Arsenal access token: %w", refreshErr)
+	}
+	if fresh == "" || fresh == tok {
+		return err
+	}
+	return send(fresh)
+}
+
+func (c *Client) doJSONWithToken(ctx context.Context, method, path string, extraHeaders map[string]string, body []byte, out any, tok string) error {
+	req, err := http.NewRequestWithContext(ctx, method, c.origin+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Accept", "application/json")
-	if payload != nil {
+	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	for k, v := range extraHeaders {
@@ -748,7 +783,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, extraHeaders m
 			Raw:         strings.TrimSpace(string(raw)),
 			Method:      method,
 			Path:        path,
-			RequestBody: reqBody,
+			RequestBody: string(body),
 		}
 	}
 	if out != nil && len(raw) > 0 {

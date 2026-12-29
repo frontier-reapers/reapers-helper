@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -172,6 +173,23 @@ func (m *Manager) HasScope(scope string) bool {
 func (m *Manager) HasAllScopes(scopes ...string) bool {
 	for _, s := range scopes {
 		if !m.HasScope(s) {
+			return false
+		}
+	}
+	return true
+}
+
+// AccessTokenHasScopes checks the current token and its scopes together. It
+// does not refresh or substitute a different token for the caller.
+func (m *Manager) AccessTokenHasScopes(token string, scopes ...string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if token == "" || m.session == nil || m.session.AccessToken != token {
+		return false
+	}
+	granted := strings.Fields(m.session.Scope)
+	for _, scope := range scopes {
+		if !slices.Contains(granted, scope) {
 			return false
 		}
 	}
@@ -333,8 +351,10 @@ func (m *Manager) LoginWithScopes(ctx context.Context, scopes string) (*StoredSe
 		ClientID:     clientID,
 		AccessToken:  tok.AccessToken,
 		RefreshToken: tok.RefreshToken,
-		Scope:        tok.Scope,
 		ExpiresAt:    m.now().Add(time.Duration(tok.ExpiresIn) * time.Second),
+	}
+	if tok.Scope != nil {
+		sess.Scope = *tok.Scope
 	}
 
 	m.mu.Lock()
@@ -374,7 +394,22 @@ func (m *Manager) AccessToken(ctx context.Context) (string, error) {
 		_ = m.clearLocked()
 		return "", ErrNotAuthenticated
 	}
+	return m.rotateAccessTokenLocked(ctx)
+}
 
+// RefreshRejectedAccessToken rotates the rejected token even before local expiry.
+// An empty result means the rejected credential is no longer current or cannot
+// be refreshed. In particular, never retry using a different login's token.
+func (m *Manager) RefreshRejectedAccessToken(ctx context.Context, rejected string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rejected == "" || m.session == nil || m.session.AccessToken != rejected || m.session.RefreshToken == "" {
+		return "", nil
+	}
+	return m.rotateAccessTokenLocked(ctx)
+}
+
+func (m *Manager) rotateAccessTokenLocked(ctx context.Context) (string, error) {
 	tok, err := m.refreshLocked(ctx, m.session.ClientID, m.session.RefreshToken)
 	if err != nil {
 		var apiErr *TokenError
@@ -390,11 +425,15 @@ func (m *Manager) AccessToken(ctx context.Context) (string, error) {
 		ClientID:     m.session.ClientID,
 		AccessToken:  tok.AccessToken,
 		RefreshToken: tok.RefreshToken,
-		Scope:        tok.Scope,
+		Scope:        m.session.Scope,
 		ExpiresAt:    m.now().Add(time.Duration(tok.ExpiresIn) * time.Second),
 	}
 	if updated.RefreshToken == "" {
 		updated.RefreshToken = m.session.RefreshToken
+	}
+	// OAuth refresh responses may omit scope when it is unchanged.
+	if tok.Scope != nil {
+		updated.Scope = *tok.Scope
 	}
 	if err := m.saveLocked(updated); err != nil {
 		return "", err
@@ -473,11 +512,11 @@ func (e *TokenError) Error() string {
 }
 
 type tokenResponse struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	TokenType    string `json:"token_type"`
-	ExpiresIn    int    `json:"expires_in"`
-	Scope        string `json:"scope"`
+	AccessToken  string  `json:"access_token"`
+	RefreshToken string  `json:"refresh_token"`
+	TokenType    string  `json:"token_type"`
+	ExpiresIn    int     `json:"expires_in"`
+	Scope        *string `json:"scope"`
 }
 
 func (m *Manager) ensureClientID(ctx context.Context) (string, error) {
