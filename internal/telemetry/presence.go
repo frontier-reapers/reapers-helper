@@ -23,6 +23,7 @@ const (
 	ServerOfflineAfter       = 12 * time.Minute
 	WarningInterval          = 7 * 24 * time.Hour
 	ConsentVersion           = "telemetry-v1"
+	accountRecheckInterval   = time.Minute
 )
 
 // ScopeChecker reports whether the active OAuth session holds a given scope.
@@ -89,23 +90,25 @@ type Status struct {
 
 // PresenceOptions configures a PresenceReporter.
 type PresenceOptions struct {
-	Target             PresenceTarget
-	Scopes             ScopeChecker
-	Ships              ShipsSource
-	Errors             *ErrorReporter
-	Snapshot           func() LocalSnapshot
-	HelperVersion      string
-	HeartbeatInterval  time.Duration
-	SystemDebounce     time.Duration
-	ShipsRefresh       time.Duration
-	WarningDismissedAt string
-	Paused             bool
-	PausedUntil        string
-	UpgradeDismissed   bool
+	Target               PresenceTarget
+	Scopes               ScopeChecker
+	Ships                ShipsSource
+	Errors               *ErrorReporter
+	Snapshot             func() LocalSnapshot
+	HelperVersion        string
+	HeartbeatInterval    time.Duration
+	SystemDebounce       time.Duration
+	ShipsRefresh         time.Duration
+	WarningDismissedAt   string
+	Paused               bool
+	PausedUntil          string
+	UpgradeDismissed     bool
 	OnStatus             func(Status)
 	Now                  func() time.Time
 	PipeTimeoutThreshold time.Duration
 	AfterFunc            func(d time.Duration, f func()) Timer
+	// RevalidateAccount checks authorization and current consent without sending presence data.
+	RevalidateAccount func(context.Context) bool
 }
 
 // PresenceReporter manages opt-in online/paused/offline reporting and same-system proximity
@@ -124,12 +127,15 @@ type PresenceReporter struct {
 	now            func() time.Time
 	breaker        *Breaker
 	shipsTimeout   *PipeTimeoutGate
+	revalidate     func(context.Context) bool
 
 	mu                 sync.Mutex
 	authenticated      bool
 	eligible           bool
 	consented          bool
 	accessDenied       bool
+	accessRetryAt      time.Time
+	accountGeneration  uint64
 	paused             bool
 	pausedUntil        time.Time
 	pauseAcked         bool
@@ -189,6 +195,7 @@ func NewPresenceReporter(opts PresenceOptions) *PresenceReporter {
 		onStatus:           opts.OnStatus,
 		now:                nowFn,
 		breaker:            NewBreaker(DefaultMaxFailures, DefaultBackoffStart, DefaultBackoffMax),
+		revalidate:         opts.RevalidateAccount,
 		paused:             opts.Paused,
 		pausedUntil:        pausedUntil,
 		warningDismissedAt: warningAt,
@@ -233,6 +240,8 @@ func NewPresenceReporter(opts PresenceOptions) *PresenceReporter {
 func (p *PresenceReporter) SetAccount(auth, eligible, consented bool) {
 	p.mu.Lock()
 	wasDenied := p.accessDenied
+	p.accountGeneration++
+	p.accessRetryAt = time.Time{}
 	p.authenticated = auth
 	p.eligible = eligible
 	p.consented = consented
@@ -433,6 +442,9 @@ func (p *PresenceReporter) Step(ctx context.Context) {
 
 	if !auth || !hasScopes || !eligible || !consented || denied {
 		p.shipsTimeout.Clear()
+		if denied {
+			p.tryRevalidateAccount(ctx, now)
+		}
 		p.emit(p.Status())
 		return
 	}
@@ -593,6 +605,11 @@ func (p *PresenceReporter) recordAccessDenied(err error, now time.Time) {
 
 	p.mu.Lock()
 	p.accessDenied = true
+	p.accountGeneration++
+	p.accessRetryAt = time.Time{}
+	if code == "invalid_token" {
+		p.accessRetryAt = now.Add(accountRecheckInterval)
+	}
 	p.lastReportedState = ""
 	p.lastReportedSysID = ""
 	p.lastHeartbeat = time.Time{}
@@ -609,11 +626,47 @@ func (p *PresenceReporter) recordAccessDenied(err error, now time.Time) {
 		p.eligible = false
 		p.lastError = "Character is not eligible for status reporting — reconnect in Reapers Arsenal"
 	default:
-		p.lastError = "Character access denied — reconnect your Reapers Arsenal account to resume status reporting"
+		if !p.accessRetryAt.IsZero() && p.revalidate != nil {
+			p.lastError = "Character access denied — checking again automatically; reconnect if this persists"
+		} else {
+			p.lastError = "Character access denied — reconnect your Reapers Arsenal account to resume status reporting"
+		}
 	}
 	st := p.buildStatusLocked(now)
 	p.mu.Unlock()
 	p.emit(st)
+}
+
+func (p *PresenceReporter) tryRevalidateAccount(ctx context.Context, now time.Time) {
+	if p.revalidate == nil {
+		return
+	}
+	p.mu.Lock()
+	if !p.accessDenied || p.accessRetryAt.IsZero() || now.Before(p.accessRetryAt) ||
+		!p.authenticated || !p.eligible || !p.consented || p.paused || !p.hasScopes() {
+		p.mu.Unlock()
+		return
+	}
+	p.accessRetryAt = now.Add(accountRecheckInterval)
+	generation := p.accountGeneration
+	p.mu.Unlock()
+
+	checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if !p.revalidate(checkCtx) || checkCtx.Err() != nil {
+		return
+	}
+
+	p.mu.Lock()
+	if p.accountGeneration != generation || p.paused || !p.hasScopes() {
+		p.mu.Unlock()
+		return
+	}
+	p.accessDenied = false
+	p.accessRetryAt = time.Time{}
+	p.lastError = ""
+	p.mu.Unlock()
+	p.Trigger() // A fresh step checks the current game snapshot and consent again.
 }
 
 func (p *PresenceReporter) loadShipsIfDue(ctx context.Context, charName string, now time.Time) []ghost.VisibleShip {

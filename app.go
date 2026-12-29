@@ -156,6 +156,7 @@ func (a *App) initTelemetry(prefs config.Preferences) {
 		Ships:              ghostShipsAdapter{client: a.ghost},
 		Errors:             a.errorReporter,
 		Snapshot:           a.telemetrySnapshot,
+		RevalidateAccount:  a.revalidateTelemetryAccount,
 		HelperVersion:      version.Version,
 		Paused:             prefs.TelemetryPaused,
 		PausedUntil:        prefs.TelemetryPausedUntil,

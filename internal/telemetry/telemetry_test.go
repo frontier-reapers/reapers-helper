@@ -784,6 +784,8 @@ func TestPresenceReporterHandlesRevokedCharacterAccessAndRecoversAfterReauth(t *
 }
 
 func TestPresenceReporterInvalidTokenCharacterDenialAndPayloadStripping(t *testing.T) {
+	var rechecks int
+	var authorized bool
 	now := time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)
 	snap := LocalSnapshot{
 		ClientRunning:     true,
@@ -810,6 +812,10 @@ func TestPresenceReporterInvalidTokenCharacterDenialAndPayloadStripping(t *testi
 		Snapshot:      func() LocalSnapshot { return snap },
 		HelperVersion: "0.2.3",
 		Now:           func() time.Time { return now },
+		RevalidateAccount: func(context.Context) bool {
+			rechecks++
+			return authorized
+		},
 	})
 	rep.SetAccount(true, true, true)
 
@@ -860,19 +866,34 @@ func TestPresenceReporterInvalidTokenCharacterDenialAndPayloadStripping(t *testi
 		t.Fatalf("unexpected LastError after denial: %q", st.LastError)
 	}
 
-	// Subsequent ticks must not retry while denied.
-	now = now.Add(10 * time.Minute)
+	// Frequent ticks must not send presence or make unbounded account checks.
+	now = now.Add(15 * time.Second)
 	rep.Step(context.Background())
-	if len(target.presenceCalls) != callsAfterDenial {
-		t.Fatalf("expected no further ReportPresence calls while denied: %d -> %d", callsAfterDenial, len(target.presenceCalls))
+	if rechecks != 0 || len(target.presenceCalls) != callsAfterDenial {
+		t.Fatal("retried too soon after character denial")
+	}
+	rep.Pause(context.Background(), 0)
+	now = now.Add(time.Minute)
+	rep.Step(context.Background())
+	if rechecks != 0 || len(target.presenceCalls) != callsAfterDenial {
+		t.Fatal("paused status must not recheck or send presence")
+	}
+	rep.Resume(context.Background())
+	rep.Step(context.Background())
+	if rechecks != 1 || len(target.presenceCalls) != callsAfterDenial || rep.Status().CircuitOpen {
+		t.Fatal("an unsuccessful account check must not send presence or trip the breaker")
 	}
 
-	// Recovery after SetAccount resumes presence cleanly.
+	// Once Arsenal confirms authorization, the next step resumes presence.
 	target.err = nil
-	rep.SetAccount(true, true, true)
-	now = now.Add(1 * time.Minute)
+	authorized = true
+	now = now.Add(time.Minute)
 	rep.Step(context.Background())
-	if st := rep.Status(); st.State != "online" || len(st.Proximity) != 1 || st.LastError != "" {
+	if rechecks != 2 || len(target.presenceCalls) != callsAfterDenial {
+		t.Fatal("account recheck must not send location")
+	}
+	rep.Step(context.Background())
+	if st := rep.Status(); st.State != "online" || len(st.Proximity) != 1 || st.LastError != "" || len(target.presenceCalls) != callsAfterDenial+1 {
 		t.Fatalf("expected recovery after reauthorization, got %+v", st)
 	}
 }
