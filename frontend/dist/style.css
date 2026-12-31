@@ -7,7 +7,6 @@
   --ivory: #fafae5;
   --muted: #9aa7b4;
   --accent: #ff4700;
-  --accent-hover: #e03e00;
   --ok: #2ecc71;
   --warn: #f1c40f;
   --err: #ff5c5c;
@@ -61,7 +60,7 @@ body {
   width: 32px;
   height: 32px;
   flex: 0 0 auto;
-  image-rendering: pixelated;
+  object-fit: contain;
 }
 
 .brand h1 {
@@ -538,7 +537,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
+  box-shadow: inset 0 0 0 1px currentColor;
 }
 
 .btn-secondary {
