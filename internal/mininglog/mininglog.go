@@ -93,6 +93,17 @@ func normalizeUnix(n int64) int64 {
 	return n
 }
 
+// CountMining counts parsed messages that match the mining text, regardless of timestamp.
+func CountMining(msgs []Message) int {
+	count := 0
+	for _, m := range msgs {
+		if minedRE.MatchString(clean(m.Text)) {
+			count++
+		}
+	}
+	return count
+}
+
 // Lines returns `(mining)` gamelog lines for mining messages with time >= since,
 // oldest first, plus the newest message time seen among them (0 if none).
 // Messages without a timestamp are skipped because the server could not dedupe them.

@@ -1236,11 +1236,11 @@ func (s *Syncer) syncMining(ctx context.Context, charName string) string {
 		}
 		if class == "client_unavailable" {
 			s.miningTimeout.Clear()
-			log.Printf("INFO mining list_game_messages unavailable: %v", err)
+			log.Printf("INFO mining list_game_messages failed (%s): %v", class, err)
 			s.setMiningNote("Mining sync deferred: game client unavailable")
 			return ""
 		}
-		log.Printf("ERROR mining list_game_messages (%s): %v", class, err)
+		log.Printf("ERROR mining list_game_messages failed (%s): %v", class, err)
 		if class == "pipe_timeout" {
 			s.miningTimeout.Record()
 			s.setMiningNote("Mining sync deferred: " + err.Error())
@@ -1259,7 +1259,10 @@ func (s *Syncer) syncMining(ctx context.Context, charName string) string {
 	system := s.status.CurrentSystemName
 	s.mu.Unlock()
 
-	lines, newest := mininglog.Lines(mininglog.Parse(resp), since)
+	messages := mininglog.Parse(resp)
+	mining := mininglog.CountMining(messages)
+	lines, newest := mininglog.Lines(messages, since)
+	log.Printf("INFO mining list_game_messages succeeded: %d mining, %d other (%d eligible for upload)", mining, len(messages)-mining, len(lines))
 	if len(lines) == 0 {
 		s.setMiningNote("")
 		return ""

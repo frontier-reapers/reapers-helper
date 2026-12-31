@@ -1,9 +1,11 @@
 package syncer
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -732,6 +734,39 @@ func TestSyncerShowsUnmappedKillSchemasInStatus(t *testing.T) {
 	}
 	if again := s.SyncOnce(context.Background()); len(again.UnmappedKills) == 0 {
 		t.Fatalf("unmapped reports must stay visible across polls")
+	}
+}
+
+func TestSyncerLogsMiningListingOutcome(t *testing.T) {
+	var output bytes.Buffer
+	original := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(original) })
+
+	gh := &fakeGhost{messages: map[string]any{"messages": []any{
+		map[string]any{"time": float64(1781000000), "text": "You mined <b>24</b> units of Inkstone"},
+		map[string]any{"text": "You mined 18 units of Peridotite"}, // No timestamp, so not eligible for upload.
+		map[string]any{"time": float64(1781000006), "text": "Warp declined"},
+	}}}
+	s := newKillSyncer(gh, &fakeArsenal{}, fakeScopes{"industry:write": true})
+	s.syncMining(t.Context(), "Reaper One")
+	if got := output.String(); !strings.Contains(got, "list_game_messages succeeded: 2 mining, 1 other (1 eligible for upload)") ||
+		strings.Contains(got, "Inkstone") || strings.Contains(got, "Warp declined") {
+		t.Fatalf("unexpected success log: %s", got)
+	}
+
+	output.Reset()
+	gh.messages = map[string]any{"messages": []any{}}
+	s.syncMining(t.Context(), "Reaper One")
+	if got := output.String(); !strings.Contains(got, "list_game_messages succeeded: 0 mining, 0 other (0 eligible for upload)") {
+		t.Fatalf("unexpected empty result log: %s", got)
+	}
+
+	output.Reset()
+	gh.callErr = errors.New("listing failed")
+	s.syncMining(t.Context(), "Reaper One")
+	if got := output.String(); !strings.Contains(got, "list_game_messages failed") || !strings.Contains(got, "listing failed") {
+		t.Fatalf("unexpected failure log: %s", got)
 	}
 }
 
