@@ -22,6 +22,11 @@ var (
 		"character": true, "pilot": true, "user": true, "username": true,
 		"discord_username": true, "display_name": true, "author": true,
 		"killer": true, "killer_name": true,
+		"character_id": true, "characterid": true,
+		"victim_character_id": true, "victimcharacterid": true,
+		"victim_id": true, "victimid": true,
+		"attacker_id": true, "attackerid": true,
+		"killer_id": true, "killerid": true,
 	}
 	bearerRE        = regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9._~+/-]+=*`)
 	jwtRE           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)
@@ -33,21 +38,30 @@ var (
 	ipv4CandidateRE = regexp.MustCompile(`(?:\d{1,3}\.){3}\d{1,3}`)
 	ipv6RE          = regexp.MustCompile(`(?i)(?:(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}:|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,5}(?::[0-9a-f]{1,4}){1,2}|(?:[0-9a-f]{1,4}:){1,4}(?::[0-9a-f]{1,4}){1,3}|(?:[0-9a-f]{1,4}:){1,3}(?::[0-9a-f]{1,4}){1,4}|(?:[0-9a-f]{1,4}:){1,2}(?::[0-9a-f]{1,4}){1,5}|[0-9a-f]{1,4}:(?::[0-9a-f]{1,4}){1,6}|:(?::[0-9a-f]{1,4}){1,7})`)
 	jsonNameRE      = buildJSONNameRE()
+	jsonNumIDRE     = buildJSONNumericIDRE()
 	quotedRoleRE    = regexp.MustCompile(`(?i)\b(pilot|character|victim|attacker|killer|owner|user|player)\s+(?:"[^"\r\n]{1,80}"|'[^'\r\n]{1,80}')`)
-	kmLineRE        = regexp.MustCompile(`(?im)^((?:victim|attacker|killer|involved|final\s*blow|pilot)\s*:\s*).+$`)
+	kmLineRE        = regexp.MustCompile(`(?im)((?:^|\r?\n|\\[rn]|")(?:victim|name|attacker|killer|involved|final\s*blow|pilot)\s*:\s*)(?:[^\r\n"\\]|\\[^rn])+`)
 	uuidRE          = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	isoTSRE         = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}t\d{2}:\d{2}:\d{2}(?:\.\d+)?z?\b`)
 	digitsRE        = regexp.MustCompile(`\b\d+\b`)
 	multiSpace      = regexp.MustCompile(`\s+`)
 )
 
-func buildJSONNameRE() *regexp.Regexp {
+func sortedRedactedKeys() string {
 	keys := make([]string, 0, len(redactedNameKeys))
 	for k := range redactedNameKeys {
 		keys = append(keys, regexp.QuoteMeta(k))
 	}
 	sort.Slice(keys, func(i, j int) bool { return len(keys[i]) > len(keys[j]) })
-	return regexp.MustCompile(`(?i)("(` + strings.Join(keys, "|") + `)"\s*:\s*")[^"]*(")`)
+	return strings.Join(keys, "|")
+}
+
+func buildJSONNameRE() *regexp.Regexp {
+	return regexp.MustCompile(`(?i)("(` + sortedRedactedKeys() + `)"\s*:\s*")[^"]*(")`)
+}
+
+func buildJSONNumericIDRE() *regexp.Regexp {
+	return regexp.MustCompile(`(?i)("(` + sortedRedactedKeys() + `)"\s*:\s*)(?:0x[0-9a-f]+|\d+)`)
 }
 
 type compiledName struct {
@@ -119,6 +133,7 @@ func (r *Redactor) ScrubText(raw string) string {
 	out = scrubValidIPv4(out)
 	out = ipv6RE.ReplaceAllString(out, RedactedMarker)
 	out = jsonNameRE.ReplaceAllString(out, "${1}"+RedactedMarker+"${3}")
+	out = jsonNumIDRE.ReplaceAllString(out, `${1}"`+RedactedMarker+`"`)
 	out = quotedRoleRE.ReplaceAllString(out, `${1} "`+RedactedMarker+`"`)
 	out = kmLineRE.ReplaceAllString(out, "${1}"+RedactedMarker)
 	r.mu.RLock()

@@ -30,6 +30,7 @@ type Breaker struct {
 	backoffMax   time.Duration
 
 	failures    int
+	deferrals   int
 	open        bool
 	lastError   string
 	nextRetryAt time.Time
@@ -122,16 +123,61 @@ func (b *Breaker) Snapshot() BreakerSnapshot {
 	return b.snapshotLocked()
 }
 
+// RetryRemaining returns how long remains before Allow(now) becomes true, or 0 when ready or open.
+func (b *Breaker) RetryRemaining(now time.Time) time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.open || b.nextRetryAt.IsZero() || !now.Before(b.nextRetryAt) {
+		return 0
+	}
+	return b.nextRetryAt.Sub(now)
+}
+
+// DeferBackoff records a non-breaker backoff delay (e.g. HTTP 429) without incrementing failures.
+// When explicitDelay > 0, it is clamped to [time.Second, backoffMax]; otherwise exponential backoff
+// grows from backoffStart up to backoffMax across consecutive deferrals.
+func (b *Breaker) DeferBackoff(err error, explicitDelay time.Duration, now time.Time) time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.deferrals++
+	if err != nil {
+		b.lastError = err.Error()
+	}
+	delay := b.computeDeferDelayLocked(explicitDelay)
+	if !b.open {
+		b.nextRetryAt = now.Add(delay)
+	}
+	return delay
+}
+
+func (b *Breaker) computeDeferDelayLocked(explicitDelay time.Duration) time.Duration {
+	if explicitDelay > 0 {
+		if explicitDelay < time.Second {
+			return time.Second
+		}
+		if explicitDelay > b.backoffMax {
+			return b.backoffMax
+		}
+		return explicitDelay
+	}
+	return b.computeExponentialLocked(b.deferrals)
+}
+
 func (b *Breaker) resetLocked() {
 	b.failures = 0
+	b.deferrals = 0
 	b.open = false
 	b.lastError = ""
 	b.nextRetryAt = time.Time{}
 }
 
 func (b *Breaker) computeBackoffLocked() time.Duration {
+	return b.computeExponentialLocked(b.failures)
+}
+
+func (b *Breaker) computeExponentialLocked(hits int) time.Duration {
 	d := b.backoffStart
-	for i := 1; i < b.failures; i++ {
+	for i := 1; i < hits; i++ {
 		if d >= b.backoffMax/2 {
 			return b.backoffMax
 		}
