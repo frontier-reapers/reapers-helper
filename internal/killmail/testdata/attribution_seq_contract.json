@@ -1,0 +1,64 @@
+[
+  {
+    "name": "mixed_roster_with_skipped_npc_unattributed_and_attributed_pilots",
+    "report": {
+      "kill_id": 9101,
+      "kill_time": 1798501045,
+      "solar_system_name": "J51|221",
+      "victim_id": 2112120207,
+      "victim_name": "Herkules",
+      "victim_ship": "Reiver",
+      "damage_taken": 250,
+      "attackers": [
+        "not-an-object",
+        { "character_id": 999999, "damage": 5, "name": "", "ship": "Wasp" },
+        { "character_id": 0, "damage": 15, "name": "", "ship": "Feral Drone" },
+        { "damage": 30, "name": "UnattributedWing", "ship": "Wasp" },
+        { "character_id": 2112120508, "damage": 150, "final_blow": true, "name": "Morgoth", "ship": "Wasp", "weapon": "Laser" },
+        { "character_id": "0xabc123def456", "damage": 50, "name": "HexWing (laid the final blow)", "corp": "Explicit Corp", "ship": "Reiver" }
+      ],
+      "items": []
+    },
+    "expectedRawText": "2026.12.28 23:37:25\nVictim: Herkules\nDestroyed: Reiver\nSystem: J51|221\nDamage Taken: 250\nInvolved parties:\nName: Feral Drone / Unknown\nShip: Feral Drone\nDamage Done: 15\nName: UnattributedWing\nShip: Wasp\nDamage Done: 30\nName: Morgoth (laid the final blow)\nShip: Wasp\nWeapon: Laser\nDamage Done: 150\nName: HexWing\nCorp: Explicit Corp\nShip: Reiver\nDamage Done: 50\nDestroyed items:\n(none)\nDropped items:\n(none)",
+    "expectedAttribution": {
+      "source": "ghost_protocol",
+      "victimCharacterId": "2112120207",
+      "attackers": [
+        { "seq": 2, "characterId": "2112120508" },
+        { "seq": 3, "characterId": "0xabc123def456" }
+      ]
+    },
+    "expectedCombatants": [
+      { "seq": 0, "name": "Feral Drone / Unknown", "corp": null, "isFinalBlow": false, "attributedCharacterId": null },
+      { "seq": 1, "name": "UnattributedWing", "corp": null, "isFinalBlow": false, "attributedCharacterId": null },
+      { "seq": 2, "name": "Morgoth", "corp": null, "isFinalBlow": true, "attributedCharacterId": "2112120508" },
+      { "seq": 3, "name": "HexWing", "corp": "Explicit Corp", "isFinalBlow": false, "attributedCharacterId": "0xabc123def456" }
+    ]
+  },
+  {
+    "name": "victim_only_id_with_npc_and_unattributed_final_blow",
+    "report": {
+      "kill_id": 9102,
+      "kill_time": 1798501055,
+      "solar_system_name": "SYS|777",
+      "victim_id": "2112120999",
+      "victim_name": "SoloVictim",
+      "victim_ship": "Reiver",
+      "damage_taken": 90,
+      "attackers": [
+        { "character_id": 0, "damage": 20, "name": "", "ship": "Sentry Turret" },
+        { "damage": 70, "final_blow": true, "name": "NoIdKiller", "ship": "Wasp" }
+      ],
+      "items": []
+    },
+    "expectedRawText": "2026.12.28 23:37:35\nVictim: SoloVictim\nDestroyed: Reiver\nSystem: SYS|777\nDamage Taken: 90\nInvolved parties:\nName: Sentry Turret / Unknown\nShip: Sentry Turret\nDamage Done: 20\nName: NoIdKiller (laid the final blow)\nShip: Wasp\nDamage Done: 70\nDestroyed items:\n(none)\nDropped items:\n(none)",
+    "expectedAttribution": {
+      "source": "ghost_protocol",
+      "victimCharacterId": "2112120999"
+    },
+    "expectedCombatants": [
+      { "seq": 0, "name": "Sentry Turret / Unknown", "corp": null, "isFinalBlow": false, "attributedCharacterId": null },
+      { "seq": 1, "name": "NoIdKiller", "corp": null, "isFinalBlow": true, "attributedCharacterId": null }
+    ]
+  }
+]

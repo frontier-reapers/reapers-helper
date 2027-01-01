@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -126,7 +128,7 @@ func (g *fakeGhost) GetMapInfo(_ context.Context, _ string, solarSystemID string
 	return g.info, nil
 }
 
-func (g *fakeGhost) ListKillReports(context.Context, string, string) (map[string]any, error) {
+func (g *fakeGhost) ListKillReports(_ context.Context, _ string, _ string) (map[string]any, error) {
 	if g.killsErr != nil {
 		return nil, g.killsErr
 	}
@@ -137,12 +139,14 @@ type fakeArsenal struct {
 	systems     []arsenal.GraphSystem
 	conns       []arsenal.GraphConnection
 	surveyErr   error
-	createdSys  int
-	createdSurv int
-	createdConn int
-	createdKm   int
-	miningLogs  []string
-	miningErr   error
+	createdSys   int
+	createdSurv  int
+	createdConn  int
+	createdKm    int
+	kmSubs       []arsenal.KillmailSubmission
+	kmSubmitFn   func(arsenal.KillmailSubmission) (*arsenal.KillmailSubmissionResponse, error)
+	miningLogs   []string
+	miningErr    error
 }
 
 func (a *fakeArsenal) SubmitIndustryCatalog(context.Context, string, []json.RawMessage) error {
@@ -203,7 +207,11 @@ func (a *fakeArsenal) CreateConnection(_ context.Context, _ arsenal.WorldFence, 
 	return nil
 }
 
-func (a *fakeArsenal) SubmitKillmail(context.Context, string) (*arsenal.KillmailSubmissionResponse, error) {
+func (a *fakeArsenal) SubmitKillmail(_ context.Context, sub arsenal.KillmailSubmission) (*arsenal.KillmailSubmissionResponse, error) {
+	a.kmSubs = append(a.kmSubs, sub)
+	if a.kmSubmitFn != nil {
+		return a.kmSubmitFn(sub)
+	}
 	a.createdKm++
 	return &arsenal.KillmailSubmissionResponse{ID: "k1"}, nil
 }
@@ -1448,4 +1456,237 @@ func TestSyncerSkipsUnvisitedDetailAndIgnoresUnknownSystemWithoutTrippingCircuit
 			t.Fatalf("expected survey timeout incident timer to remain active, got %d", clk.ActiveTimers())
 		}
 	})
+}
+
+func TestSyncerForwardsKillmailAttributionAndBacksOffOn429(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	var reported []string
+	gh := &fakeGhost{
+		clients: []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+		known:   &ghost.KnownSystemsResult{Here: ghost.KnownSystem{ID: "30000001", Name: "SYS|001"}},
+		messages: map[string]any{"messages": []any{
+			map[string]any{"time": float64(1781000000), "kind": "info", "text": "You mined 24 units of Inkstone"},
+		}},
+		kills: map[string]any{
+			"kills": []any{
+				map[string]any{
+					"kill_id":           "km-1",
+					"kill_time":         float64(1798501045),
+					"solar_system_name": "J51|221",
+					"victim_id":         float64(2001),
+					"victim_name":       "Herkules",
+					"victim_ship":       "Reiver",
+					"damage_taken":      float64(100),
+					"attackers": []any{
+						map[string]any{"character_id": float64(1001), "name": "Morgoth", "damage": float64(100), "final_blow": true},
+					},
+					"items": []any{},
+				},
+				map[string]any{
+					"kill_id":           "km-2",
+					"kill_time":         float64(1798501046),
+					"solar_system_name": "J51|221",
+					"victim_id":         float64(2002),
+					"victim_name":       "OtherV",
+					"victim_ship":       "Reiver",
+					"damage_taken":      float64(100),
+					"attackers": []any{
+						map[string]any{"character_id": float64(1001), "name": "Morgoth", "damage": float64(100), "final_blow": true},
+					},
+					"items": []any{},
+				},
+				map[string]any{
+					"kill_id":           "km-3",
+					"kill_time":         float64(1798501047),
+					"solar_system_name": "J51|221",
+					"victim_id":         float64(2003),
+					"victim_name":       "ThirdV",
+					"victim_ship":       "Reiver",
+					"damage_taken":      float64(100),
+					"attackers": []any{
+						map[string]any{"character_id": float64(1001), "name": "Morgoth", "damage": float64(100), "final_blow": true},
+					},
+					"items": []any{},
+				},
+			},
+		},
+	}
+
+	attempt := 0
+	ar := &fakeArsenal{
+		kmSubmitFn: func(sub arsenal.KillmailSubmission) (*arsenal.KillmailSubmissionResponse, error) {
+			attempt++
+			if attempt == 2 {
+				return nil, &arsenal.APIError{StatusCode: 429, Code: "rate_limited", RetryAfter: 45 * time.Second}
+			}
+			return &arsenal.KillmailSubmissionResponse{ID: "ok"}, nil
+		},
+	}
+	s := New(Options{
+		ProcChecker: &fakeProc{running: true},
+		Ghost:       gh,
+		Arsenal:     ar,
+		Scopes:      fakeScopes{"map:read": true, "killboard:write": true, "industry:write": true},
+		Now:         func() time.Time { return now },
+		OnCollectionError: func(_, code, _ string, _ map[string]any) {
+			reported = append(reported, code)
+		},
+	})
+	s.SetAuthenticated(true, "Reaper One")
+
+	// Pass 1: km-1 succeeds with attribution; km-2 hits 429 and stops immediately (km-3 and "losses" not tried).
+	// Mining sync still proceeds unaffected and circuit breaker stays closed.
+	st := s.SyncOnce(t.Context())
+	if len(ar.kmSubs) != 2 {
+		t.Fatalf("expected exactly 2 upload attempts before stopping on 429, got %d", len(ar.kmSubs))
+	}
+	attr := ar.kmSubs[0].Attribution
+	if attr == nil || attr.Source != "ghost_protocol" || attr.VictimCharacterID != "2001" || len(attr.Attackers) != 1 || attr.Attackers[0].CharacterID != "1001" {
+		t.Fatalf("unexpected forwarded attribution: %+v", attr)
+	}
+	if st.KillmailsSynced != 1 || st.MiningSynced != 1 || st.CircuitOpen || st.ConsecutiveFailures != 0 {
+		t.Fatalf("unexpected status after 429: %+v", st)
+	}
+	if len(reported) != 0 {
+		t.Fatalf("expected 429 rate limits not to emit telemetry errors, got %v", reported)
+	}
+
+	// Pass 2 (within Retry-After window): no new HTTP attempts and no telemetry errors.
+	now = now.Add(20 * time.Second)
+	s.SyncOnce(t.Context())
+	if len(ar.kmSubs) != 2 || len(reported) != 0 {
+		t.Fatalf("expected backoff to suppress uploads, calls=%d reported=%v", len(ar.kmSubs), reported)
+	}
+
+	// Pass 3 (after Retry-After expires): km-2 and km-3 succeed, km-1 is not resubmitted.
+	now = now.Add(26 * time.Second)
+	st = s.SyncOnce(t.Context())
+	if len(ar.kmSubs) != 4 {
+		t.Fatalf("expected km-2 and km-3 to upload once after backoff (4 total), got %d", len(ar.kmSubs))
+	}
+	if st.KillmailsSynced != 3 {
+		t.Fatalf("expected 3 total killmails synced after recovery, got %d", st.KillmailsSynced)
+	}
+}
+
+func TestSyncerKillmailExponentialBackoffWithoutRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	gh := &fakeGhost{
+		clients: []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+		kills: map[string]any{
+			"reports": []any{
+				map[string]any{
+					"kill_id":  "km-exp",
+					"raw_text": "2026.12.28 23:37:25\nVictim: A\nDestroyed: B\nSystem: SYS|001\nDamage Taken: 1\nInvolved parties:\nName: C (laid the final blow)\nDamage Done: 1\nDestroyed items:\n(none)\nDropped items:\n(none)",
+				},
+			},
+		},
+	}
+	fail429 := true
+	ar := &fakeArsenal{
+		kmSubmitFn: func(arsenal.KillmailSubmission) (*arsenal.KillmailSubmissionResponse, error) {
+			if fail429 {
+				return nil, &arsenal.APIError{StatusCode: 429, Code: "rate_limited"}
+			}
+			return &arsenal.KillmailSubmissionResponse{ID: "ok"}, nil
+		},
+	}
+	s := newKillSyncer(gh, ar, fakeScopes{"killboard:write": true})
+	s.now = func() time.Time { return now }
+
+	s.SyncOnce(t.Context()) // hit #1 -> 15s backoff
+	if len(ar.kmSubs) != 1 {
+		t.Fatalf("expected 1 attempt on first 429, got %d", len(ar.kmSubs))
+	}
+	now = now.Add(14 * time.Second)
+	s.SyncOnce(t.Context())
+	if len(ar.kmSubs) != 1 {
+		t.Fatalf("expected backoff active at 14s, got %d attempts", len(ar.kmSubs))
+	}
+	now = now.Add(2 * time.Second)
+	s.SyncOnce(t.Context()) // hit #2 -> 30s backoff
+	if len(ar.kmSubs) != 2 {
+		t.Fatalf("expected second attempt at 16s, got %d", len(ar.kmSubs))
+	}
+	now = now.Add(20 * time.Second)
+	s.SyncOnce(t.Context())
+	if len(ar.kmSubs) != 2 {
+		t.Fatalf("expected doubled 30s backoff active at +20s, got %d attempts", len(ar.kmSubs))
+	}
+	fail429 = false
+	now = now.Add(11 * time.Second)
+	st := s.SyncOnce(t.Context())
+	if len(ar.kmSubs) != 3 || st.KillmailsSynced != 1 {
+		t.Fatalf("expected recovery after doubled backoff, calls=%d synced=%d", len(ar.kmSubs), st.KillmailsSynced)
+	}
+}
+
+func TestSyncerInvalidAttributionFallbackMarksSubmittedOnce(t *testing.T) {
+	gh := &fakeGhost{
+		clients: []ghost.GameClient{{CharacterID: "c1", CharacterName: "Reaper One", Paired: true}},
+		kills: map[string]any{
+			"kills": []any{
+				map[string]any{
+					"kill_id":           "km-bad-attr",
+					"kill_time":         float64(1798501045),
+					"solar_system_name": "J51|221",
+					"victim_id":         float64(2001),
+					"victim_name":       "Herkules",
+					"victim_ship":       "Reiver",
+					"damage_taken":      float64(100),
+					"attackers": []any{
+						map[string]any{"character_id": float64(1001), "name": "Morgoth", "damage": float64(100), "final_blow": true},
+					},
+					"items": []any{},
+				},
+			},
+		},
+	}
+	var reported []string
+	srv := newInvalidAttributionFallbackServer(t)
+	defer srv.Close()
+	realClient := arsenal.NewClient(srv.URL, staticSyncToken("tok"), srv.Client())
+	ar := &fakeArsenal{
+		kmSubmitFn: func(sub arsenal.KillmailSubmission) (*arsenal.KillmailSubmissionResponse, error) {
+			return realClient.SubmitKillmail(t.Context(), sub)
+		},
+	}
+	s := New(Options{
+		ProcChecker:       &fakeProc{running: true},
+		Ghost:             gh,
+		Arsenal:           ar,
+		Scopes:            fakeScopes{"killboard:write": true},
+		OnCollectionError: func(_, code, _ string, _ map[string]any) { reported = append(reported, code) },
+	})
+	s.SetAuthenticated(true, "Reaper One")
+
+	st := s.SyncOnce(t.Context())
+	if st.KillmailsSynced != 1 || len(reported) != 0 {
+		t.Fatalf("expected fallback submit success with zero errors, synced=%d reported=%v", st.KillmailsSynced, reported)
+	}
+	// Second sync must NOT retry the already-submitted killmail.
+	callsBefore := len(ar.kmSubs)
+	st = s.SyncOnce(t.Context())
+	if len(ar.kmSubs) != callsBefore || st.KillmailsSynced != 1 {
+		t.Fatalf("expected killmail marked submitted after fallback, callsBefore=%d callsAfter=%d", callsBefore, len(ar.kmSubs))
+	}
+}
+
+type staticSyncToken string
+
+func (t staticSyncToken) AccessToken(context.Context) (string, error) { return string(t), nil }
+
+func newInvalidAttributionFallbackServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		if payload["attribution"] != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_killmail_attribution"}`))
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(arsenal.KillmailSubmissionResponse{ID: "hash-fb", Verification: "unverified", ArchiveStatus: "stored"})
+	}))
 }

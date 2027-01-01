@@ -2,6 +2,8 @@ package killmail
 
 import (
 	"encoding/json"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -333,5 +335,114 @@ func TestExtractFinalBlowValidationContract(t *testing.T) {
 	}
 	if res.Unmapped[0].Signature == res.Unmapped[1].Signature {
 		t.Fatalf("expected distinct signatures for missing vs multiple final-blow reports")
+	}
+}
+
+func TestExtractPreservesGhostProtocolAttributionIDs(t *testing.T) {
+	const payload = `{
+		"kills": [
+			{
+				"kill_id": 5001,
+				"kill_time": 1798501045.0,
+				"solar_system_name": "J51|221",
+				"victim_id": 2112120207.0,
+				"victim_name": "Herkules",
+				"victim_ship": "Reiver",
+				"damage_taken": 150,
+				"attackers": [
+					{"character_id": 999999, "damage": 10, "name": "", "ship": "Wasp"},
+					{"character_id": 0, "damage": 20, "name": "", "ship": "Grave Wright"},
+					{"character_id": 2112120508.0, "damage": 120, "final_blow": true, "name": "Morgoth", "ship": "Wasp", "weapon": "Laser"}
+				],
+				"items": []
+			},
+			{
+				"kill_id": "raw-1",
+				"victim_id": 12345,
+				"raw_text": "2026.12.28 23:37:25\nVictim: CarbonPilot\nCorp: Reapers\nDestroyed: Reiver\nSystem: J51|221\nDamage Taken: 100\nInvolved parties:\nName: Attacker (laid the final blow)\nDamage Done: 100\nDestroyed items:\n(none)\nDropped items:\n(none)"
+			}
+		]
+	}`
+	var resp map[string]any
+	dec := json.NewDecoder(strings.NewReader(payload))
+	dec.UseNumber()
+	if err := dec.Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
+	res := ExtractDetailed(resp)
+	if len(res.Unmapped) != 0 || len(res.Candidates) != 2 {
+		t.Fatalf("got %d candidates, %d unmapped: %+v", len(res.Candidates), len(res.Unmapped), res.Unmapped)
+	}
+	attr := res.Candidates[0].Attribution
+	if attr == nil {
+		t.Fatal("expected structured GhostProtocol candidate to include attribution")
+	}
+	if attr.Source != "ghost_protocol" || attr.VictimCharacterID != "2112120207" {
+		t.Fatalf("unexpected attribution header: %+v", attr)
+	}
+	// First attacker was skipped (nameless non-zero ID), second was emitted at seq=0 (NPC with character_id=0 omitted),
+	// third (Morgoth) was emitted at seq=1 with character_id=2112120508.
+	if len(attr.Attackers) != 1 || attr.Attackers[0].Seq != 1 || attr.Attackers[0].CharacterID != "2112120508" {
+		t.Fatalf("unexpected attacker attribution refs: %+v", attr.Attackers)
+	}
+	if res.Candidates[1].Attribution != nil {
+		t.Fatalf("expected verbatim Carbon raw_text to leave Attribution nil, got %+v", res.Candidates[1].Attribution)
+	}
+}
+
+type seqContractVector struct {
+	Name                string         `json:"name"`
+	Report              map[string]any `json:"report"`
+	ExpectedRawText     string         `json:"expectedRawText"`
+	ExpectedAttribution *Attribution   `json:"expectedAttribution"`
+}
+
+func TestAttributionSeqGoldenContract(t *testing.T) {
+	raw, err := os.ReadFile("testdata/attribution_seq_contract.json")
+	if err != nil {
+		t.Fatalf("read golden fixture: %v", err)
+	}
+	var vectors []seqContractVector
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	if err := dec.Decode(&vectors); err != nil {
+		t.Fatalf("decode golden fixture: %v", err)
+	}
+	for _, vec := range vectors {
+		t.Run(vec.Name, func(t *testing.T) {
+			res := ExtractDetailed(map[string]any{"kills": []any{vec.Report}})
+			if len(res.Unmapped) != 0 || len(res.Candidates) != 1 {
+				t.Fatalf("got %d candidates, %d unmapped: %+v", len(res.Candidates), len(res.Unmapped), res.Unmapped)
+			}
+			got := res.Candidates[0]
+			if got.RawText != vec.ExpectedRawText {
+				t.Fatalf("RawText mismatch:\ngot:\n%s\nwant:\n%s", got.RawText, vec.ExpectedRawText)
+			}
+			if !reflect.DeepEqual(got.Attribution, vec.ExpectedAttribution) {
+				t.Fatalf("Attribution mismatch:\ngot:  %+v\nwant: %+v", got.Attribution, vec.ExpectedAttribution)
+			}
+		})
+	}
+}
+
+func TestPositiveIDStringEdgeCases(t *testing.T) {
+	cases := []struct {
+		name string
+		in   any
+		want string
+	}{
+		{name: "zero_int", in: 0, want: ""},
+		{name: "negative_int64", in: int64(-42), want: ""},
+		{name: "uint64_large", in: uint64(18446744073709551615), want: "18446744073709551615"},
+		{name: "json_number_float", in: json.Number("2112120508.0"), want: "2112120508"},
+		{name: "hex_valid", in: " 0xAbC123 ", want: "0xAbC123"},
+		{name: "hex_too_long", in: "0x" + strings.Repeat("a", 65), want: ""},
+		{name: "bad_leading_zero", in: "0123", want: ""},
+		{name: "non_numeric", in: "pilot", want: ""},
+	}
+	for _, tc := range cases {
+		if got := positiveIDString(tc.in); got != tc.want {
+			t.Errorf("%s: positiveIDString(%v) = %q, want %q", tc.name, tc.in, got, tc.want)
+		}
 	}
 }

@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/frontier-reapers/reapers-helper/internal/killmail"
 )
 
 // TokenProvider supplies a current OAuth Bearer access token.
@@ -42,6 +44,52 @@ type APIError struct {
 	Method      string
 	Path        string
 	RequestBody string
+	RetryAfter  time.Duration
+}
+
+const maxRetryAfter = 15 * time.Minute
+
+// IsRateLimited reports whether err is an HTTP 429 rate-limit response.
+func IsRateLimited(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusTooManyRequests
+}
+
+// RetryAfterDuration returns the parsed server Retry-After duration from err when positive.
+func RetryAfterDuration(err error) (time.Duration, bool) {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.RetryAfter <= 0 {
+		return 0, false
+	}
+	return apiErr.RetryAfter, true
+}
+
+func parseRetryAfter(header string, now time.Time) time.Duration {
+	raw := strings.TrimSpace(header)
+	if raw == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(raw); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		d := time.Duration(secs) * time.Second
+		if d > maxRetryAfter {
+			return maxRetryAfter
+		}
+		return d
+	}
+	if when, err := http.ParseTime(raw); err == nil {
+		d := when.Sub(now)
+		if d <= 0 {
+			return 0
+		}
+		if d > maxRetryAfter {
+			return maxRetryAfter
+		}
+		return d
+	}
+	return 0
 }
 
 func truncateString(s string, maxRunes int) string {
@@ -566,10 +614,32 @@ func (c *Client) CreateConnection(ctx context.Context, fence WorldFence, req Con
 	return c.doJSON(ctx, http.MethodPost, "/api/connections", headers, req, nil)
 }
 
-// SubmitKillmail submits Carbon-format raw killmail text via POST /api/killboard/v4/submissions.
-func (c *Client) SubmitKillmail(ctx context.Context, rawText string) (*KillmailSubmissionResponse, error) {
+// KillmailAttributionAttacker maps one emitted combatant seq index to its GhostProtocol character ID.
+type KillmailAttributionAttacker = killmail.AttributionAttacker
+
+// KillmailAttribution provides optional non-Carbon participant ID hints for historical tribe attribution.
+type KillmailAttribution = killmail.Attribution
+
+// KillmailSubmission is the body of POST /api/killboard/v4/submissions.
+type KillmailSubmission struct {
+	RawText     string               `json:"rawText"`
+	Attribution *KillmailAttribution `json:"attribution,omitempty"`
+}
+
+// SubmitKillmail submits Carbon-format raw killmail text (and optional GhostProtocol attribution hints)
+// via POST /api/killboard/v4/submissions. If a server rejects `attribution` with 400 unexpected_field
+// (older server) or invalid_killmail_attribution, it retries once with rawText only.
+func (c *Client) SubmitKillmail(ctx context.Context, sub KillmailSubmission) (*KillmailSubmissionResponse, error) {
 	var out KillmailSubmissionResponse
-	if err := c.doJSON(ctx, http.MethodPost, "/api/killboard/v4/submissions", nil, map[string]string{"rawText": rawText}, &out); err != nil {
+	err := c.doJSON(ctx, http.MethodPost, "/api/killboard/v4/submissions", nil, sub, &out)
+	if err != nil && sub.Attribution != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest &&
+			(apiErr.Code == "unexpected_field" || apiErr.Code == "invalid_killmail_attribution") {
+			err = c.doJSON(ctx, http.MethodPost, "/api/killboard/v4/submissions", nil, KillmailSubmission{RawText: sub.RawText}, &out)
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -784,6 +854,7 @@ func (c *Client) doJSONWithToken(ctx context.Context, method, path string, extra
 			Method:      method,
 			Path:        path,
 			RequestBody: string(body),
+			RetryAfter:  parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
 		}
 	}
 	if out != nil && len(raw) > 0 {

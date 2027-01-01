@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -113,7 +114,7 @@ func TestClientEndpointsAndHeaders(t *testing.T) {
 	if err != nil || fit.ID != "fit-1" {
 		t.Fatalf("CreateFitting = (%+v, %v)", fit, err)
 	}
-	km, err := c.SubmitKillmail(ctx, "2026.06.03 14:27:45\nVictim: A\n")
+	km, err := c.SubmitKillmail(ctx, KillmailSubmission{RawText: "2026.06.03 14:27:45\nVictim: A\n"})
 	if err != nil || km.ID != "hash" {
 		t.Fatalf("SubmitKillmail = (%+v, %v)", km, err)
 	}
@@ -554,5 +555,105 @@ func TestFittingShowInfoJSONContract(t *testing.T) {
 	detail, err := c.GetFitting(context.Background(), "fit-si")
 	if err != nil || detail.ShipShowInfo == nil || len(detail.ShipShowInfo.Attributes) != 2 || detail.ShipShowInfo.Attributes[1].AttributeID != nil {
 		t.Fatalf("GetFitting = (%+v, %v)", detail, err)
+	}
+}
+
+func TestSubmitKillmailAttributionAndFallback(t *testing.T) {
+	t.Run("retries once without attribution on 400 unexpected_field", func(t *testing.T) {
+		var bodies []map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var b map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&b)
+			bodies = append(bodies, b)
+			if len(bodies) == 1 {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"unexpected_field"}`))
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(KillmailSubmissionResponse{ID: "hash-fb", Verification: "unverified", ArchiveStatus: "stored"})
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.URL, staticToken("tok"), srv.Client())
+		res, err := c.SubmitKillmail(t.Context(), KillmailSubmission{
+			RawText: "2026.12.28 23:37:25\nVictim: A\n",
+			Attribution: &KillmailAttribution{
+				Source:            "ghost_protocol",
+				VictimCharacterID: "2001",
+				Attackers:         []KillmailAttributionAttacker{{Seq: 0, CharacterID: "1001"}},
+			},
+		})
+		if err != nil || res.ID != "hash-fb" {
+			t.Fatalf("SubmitKillmail fallback = (%+v, %v)", res, err)
+		}
+		if len(bodies) != 2 || bodies[0]["attribution"] == nil || bodies[1]["attribution"] != nil {
+			t.Fatalf("unexpected request sequence: %+v", bodies)
+		}
+	})
+
+	t.Run("retries once without attribution on 400 invalid_killmail_attribution", func(t *testing.T) {
+		var bodies []map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var b map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&b)
+			bodies = append(bodies, b)
+			if len(bodies) == 1 {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"invalid_killmail_attribution"}`))
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(KillmailSubmissionResponse{ID: "hash-inv", Verification: "unverified", ArchiveStatus: "stored"})
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.URL, staticToken("tok"), srv.Client())
+		res, err := c.SubmitKillmail(t.Context(), KillmailSubmission{
+			RawText:     "2026.12.28 23:37:25\nVictim: A\n",
+			Attribution: &KillmailAttribution{Source: "ghost_protocol", VictimCharacterID: "2001"},
+		})
+		if err != nil || res.ID != "hash-inv" {
+			t.Fatalf("SubmitKillmail fallback = (%+v, %v)", res, err)
+		}
+		if len(bodies) != 2 || bodies[0]["attribution"] == nil || bodies[1]["attribution"] != nil {
+			t.Fatalf("unexpected request sequence: %+v", bodies)
+		}
+	})
+}
+
+func TestAPIErrorParsesRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	if got := parseRetryAfter("45", now); got != 45*time.Second {
+		t.Fatalf("delta-seconds = %v, want 45s", got)
+	}
+	if got := parseRetryAfter("99999", now); got != maxRetryAfter {
+		t.Fatalf("capped delta-seconds = %v, want %v", got, maxRetryAfter)
+	}
+	if got := parseRetryAfter("-5", now); got != 0 {
+		t.Fatalf("negative delta-seconds = %v, want 0", got)
+	}
+	if got := parseRetryAfter("not-a-date", now); got != 0 {
+		t.Fatalf("invalid header = %v, want 0", got)
+	}
+	httpDate := now.Add(30 * time.Second).Format(http.TimeFormat)
+	if got := parseRetryAfter(httpDate, now); got != 30*time.Second {
+		t.Fatalf("HTTP-date = %v, want 30s", got)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":"rate_limited"}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, staticToken("tok"), srv.Client())
+	_, err := c.SubmitKillmail(t.Context(), KillmailSubmission{RawText: "raw"})
+	if !IsRateLimited(err) {
+		t.Fatalf("expected IsRateLimited=true, got err=%v", err)
+	}
+	if d, ok := RetryAfterDuration(err); !ok || d != 60*time.Second {
+		t.Fatalf("RetryAfterDuration = (%v, %v), want (60s, true)", d, ok)
 	}
 }

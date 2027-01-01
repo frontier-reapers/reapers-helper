@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,10 +20,24 @@ const (
 	maxSampleString = 200
 )
 
+// AttributionAttacker links one emitted combatant seq index to its GhostProtocol character ID.
+type AttributionAttacker struct {
+	Seq         int    `json:"seq"`
+	CharacterID string `json:"characterId"`
+}
+
+// Attribution carries optional non-Carbon participant ID hints for Arsenal historical tribe resolution.
+type Attribution struct {
+	Source            string                `json:"source"`
+	VictimCharacterID string                `json:"victimCharacterId,omitempty"`
+	Attackers         []AttributionAttacker `json:"attackers,omitempty"`
+}
+
 // Candidate represents a normalized killmail ready for POST /api/killboard/v4/submissions.
 type Candidate struct {
-	DedupeKey string
-	RawText   string
+	DedupeKey   string
+	RawText     string
+	Attribution *Attribution
 }
 
 // Unmapped describes a kill report (or whole response) the converter could not map.
@@ -42,7 +57,11 @@ type Result struct {
 	Unmapped   []Unmapped
 }
 
-var containerKeys = []string{"reports", "kills", "losses", "items", "kill_reports"}
+var (
+	containerKeys = []string{"reports", "kills", "losses", "items", "kill_reports"}
+	characterIDRE = regexp.MustCompile(`^(?:[1-9][0-9]{0,23}|0x[0-9a-fA-F]{1,64})$`)
+	finalBlowRE   = regexp.MustCompile(`(?i)\s+\(laid the final blow\)$`)
+)
 
 // Extract inspects a `list_kill_reports` response map and returns submittable Carbon killmails
 // plus a count of reports skipped due to undocumented/incomplete fields.
@@ -94,12 +113,16 @@ func mapRow(item any) (Candidate, *Unmapped) {
 	if raw := firstString(m, "raw_text", "rawText", "carbon_text", "text"); raw != "" && strings.Contains(raw, "Victim:") {
 		return Candidate{DedupeKey: dedupeKey(firstString(m, "kill_id", "id"), raw), RawText: strings.TrimSpace(raw)}, nil
 	}
-	carbon, code, reason := formatStructured(m)
+	carbon, attr, code, reason := formatStructured(m)
 	if reason != "" {
 		u := describeWithCode(code, reason, m)
 		return Candidate{}, &u
 	}
-	return Candidate{DedupeKey: dedupeKey(firstString(m, "kill_id", "id"), carbon), RawText: carbon}, nil
+	return Candidate{
+		DedupeKey:   dedupeKey(firstString(m, "kill_id", "id"), carbon),
+		RawText:     carbon,
+		Attribution: attr,
+	}, nil
 }
 
 func describe(reason string, v any) Unmapped {
@@ -172,8 +195,8 @@ func clip(v any) any {
 
 // victimInfo is the normalized victim of a structured report.
 type victimInfo struct {
-	name, corp, ship string
-	damageTaken      int
+	name, corp, ship, characterID string
+	damageTaken                   int
 }
 
 func victimOf(m map[string]any) victimInfo {
@@ -181,6 +204,7 @@ func victimOf(m map[string]any) victimInfo {
 		name:        firstNonEmpty(nestedString(m, "victim", "name"), nestedString(m, "victim", "character"), nestedString(m, "victim", "character_name")),
 		corp:        nestedString(m, "victim", "corp"),
 		ship:        firstNonEmpty(nestedString(m, "victim", "ship"), nestedString(m, "victim", "ship_name"), nestedString(m, "victim", "ship_type")),
+		characterID: firstNonEmpty(nestedID(m, "victim", "character_id"), nestedID(m, "victim", "id")),
 		damageTaken: nestedInt(m, "victim", "damage_taken"),
 	}
 	if v.name == "" {
@@ -191,6 +215,9 @@ func victimOf(m map[string]any) victimInfo {
 	}
 	if v.ship == "" {
 		v.ship = firstString(m, "victim_ship", "victim_ship_name", "ship", "ship_name", "destroyed_ship")
+	}
+	if v.characterID == "" {
+		v.characterID = positiveIDString(m["victim_id"])
 	}
 	if v.damageTaken == 0 {
 		v.damageTaken = intVal(m["damage_taken"])
@@ -221,10 +248,10 @@ func attackersOf(m map[string]any) []any {
 	return nil
 }
 
-// formatStructured converts a structured report into Carbon text. The second
-// and third return values are a normalized reason code and human-readable reason
-// when the report cannot be mapped.
-func formatStructured(m map[string]any) (string, string, string) {
+// formatStructured converts a structured report into Carbon text plus optional
+// GhostProtocol participant attribution hints. The third and fourth return values
+// are a normalized reason code and human-readable reason when unmappable.
+func formatStructured(m map[string]any) (string, *Attribution, string, string) {
 	ts := formatTimestamp(m["kill_time"], m["timestamp"], m["time"], m["occurred_at"], m["killTime"])
 	victim := victimOf(m)
 	system := reportSystem(m)
@@ -241,7 +268,7 @@ func formatStructured(m map[string]any) (string, string, string) {
 		{len(attackers) > 0, "missing_attackers", "missing attackers (tried attackers, involved_parties)"},
 	} {
 		if !check.ok {
-			return "", check.code, check.reason
+			return "", nil, check.code, check.reason
 		}
 	}
 
@@ -255,23 +282,32 @@ func formatStructured(m map[string]any) (string, string, string) {
 	fmt.Fprintf(&b, "System: %s\n", system)
 	fmt.Fprintf(&b, "Damage Taken: %d\n", victim.damageTaken)
 	b.WriteString("Involved parties:\n")
-	finalBlows, finalBlowNamed := writeAttackers(&b, attackers)
+	finalBlows, finalBlowNamed, attackerRefs := writeAttackers(&b, attackers)
 	if finalBlows == 0 {
-		return "", "missing_final_blow", "expected exactly one final-blow attacker, found 0"
+		return "", nil, "missing_final_blow", "expected exactly one final-blow attacker, found 0"
 	}
 	if finalBlows > 1 {
-		return "", "multiple_final_blows", fmt.Sprintf("expected exactly one final-blow attacker, found %d", finalBlows)
+		return "", nil, "multiple_final_blows", fmt.Sprintf("expected exactly one final-blow attacker, found %d", finalBlows)
 	}
 	if !finalBlowNamed {
-		return "", "missing_final_blow_identity", "final-blow attacker is marked but has no usable name or identified NPC type"
+		return "", nil, "missing_final_blow_identity", "final-blow attacker is marked but has no usable name or identified NPC type"
 	}
 	destroyed, dropped := splitItems(m)
 	writeItemSection(&b, "Destroyed items:", destroyed)
 	writeItemSection(&b, "Dropped items:", dropped)
-	return strings.TrimSpace(b.String()), "", ""
+	var attr *Attribution
+	if victim.characterID != "" || len(attackerRefs) > 0 {
+		attr = &Attribution{
+			Source:            "ghost_protocol",
+			VictimCharacterID: victim.characterID,
+			Attackers:         attackerRefs,
+		}
+	}
+	return strings.TrimSpace(b.String()), attr, "", ""
 }
 
-func writeAttackers(b *strings.Builder, attackers []any) (finalBlowCount int, finalBlowNamed bool) {
+func writeAttackers(b *strings.Builder, attackers []any) (finalBlowCount int, finalBlowNamed bool, refs []AttributionAttacker) {
+	seq := 0
 	for _, a := range attackers {
 		am, ok := a.(map[string]any)
 		if !ok {
@@ -292,21 +328,102 @@ func writeAttackers(b *strings.Builder, attackers []any) (finalBlowCount int, fi
 			fmt.Fprintf(b, "Name: %s\n", name)
 		}
 		writeAttackerDetails(b, am)
+		if id := attackerCharacterID(am); id != "" {
+			refs = append(refs, AttributionAttacker{Seq: seq, CharacterID: id})
+		}
+		seq++
 	}
-	return finalBlowCount, finalBlowNamed
+	return finalBlowCount, finalBlowNamed, refs
+}
+
+func attackerCharacterID(am map[string]any) string {
+	if id := positiveIDString(am["character_id"]); id != "" {
+		return id
+	}
+	return firstNonEmpty(nestedID(am, "character", "character_id"), nestedID(am, "character", "id"))
+}
+
+func nestedID(m map[string]any, parent, key string) string {
+	sub, ok := m[parent].(map[string]any)
+	if !ok {
+		return ""
+	}
+	return positiveIDString(sub[key])
+}
+
+func formatFloatID(f float64) string {
+	if math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 || f != math.Trunc(f) || f >= 1<<53 {
+		return ""
+	}
+	return strconv.FormatInt(int64(f), 10)
+}
+
+func positiveIDString(raw any) string {
+	switch x := raw.(type) {
+	case json.Number:
+		return numberIDString(x)
+	case float64:
+		return formatFloatID(x)
+	case int:
+		return signedIntID(int64(x))
+	case int64:
+		return signedIntID(x)
+	case uint64:
+		return uintID(x)
+	case string:
+		return validIDText(x)
+	default:
+		return ""
+	}
+}
+
+func numberIDString(x json.Number) string {
+	if i, err := x.Int64(); err == nil {
+		return signedIntID(i)
+	}
+	if f, err := x.Float64(); err == nil {
+		return formatFloatID(f)
+	}
+	return validIDText(x.String())
+}
+
+func signedIntID(v int64) string {
+	if v <= 0 {
+		return ""
+	}
+	return strconv.FormatInt(v, 10)
+}
+
+func uintID(v uint64) string {
+	if v == 0 {
+		return ""
+	}
+	return strconv.FormatUint(v, 10)
+}
+
+func validIDText(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if !characterIDRE.MatchString(trimmed) {
+		return ""
+	}
+	return trimmed
+}
+
+func stripFinalBlowSuffix(name string) string {
+	return strings.TrimSpace(finalBlowRE.ReplaceAllString(name, ""))
 }
 
 func attackerName(am map[string]any) string {
-	if name := firstString(am, "name", "character_name", "character"); name != "" {
+	if name := stripFinalBlowSuffix(firstString(am, "name", "character_name", "character")); name != "" {
 		return name
 	}
-	if name := nestedString(am, "character", "name"); name != "" {
+	if name := stripFinalBlowSuffix(nestedString(am, "character", "name")); name != "" {
 		return name
 	}
 	// GhostProtocol provides the NPC type as the ship and an explicit zero
 	// character ID. Match the Carbon label without guessing a pilot's name.
 	if zeroCharacterID(am["character_id"]) {
-		if ship := firstString(am, "ship", "ship_name"); ship != "" && !strings.ContainsAny(ship, "\r\n") {
+		if ship := stripFinalBlowSuffix(firstString(am, "ship", "ship_name")); ship != "" {
 			return ship + " / Unknown"
 		}
 	}
@@ -491,15 +608,22 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+func cleanSingleLine(s string) string {
+	if strings.ContainsAny(s, "\r\n") {
+		s = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(s)
+	}
+	return strings.TrimSpace(s)
+}
+
 func firstString(m map[string]any, keys ...string) string {
 	for _, k := range keys {
 		switch v := m[k].(type) {
 		case string:
-			if s := strings.TrimSpace(v); s != "" {
+			if s := cleanSingleLine(v); s != "" {
 				return s
 			}
 		case json.Number:
-			if s := strings.TrimSpace(v.String()); s != "" {
+			if s := cleanSingleLine(v.String()); s != "" {
 				return s
 			}
 		}

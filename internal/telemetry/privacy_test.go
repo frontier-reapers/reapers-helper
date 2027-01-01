@@ -75,3 +75,48 @@ func TestFailedUploadNeverEnqueuesAnotherReport(t *testing.T) {
 		t.Fatalf("failed upload must not trigger additional uploads, got %d", got)
 	}
 }
+
+func TestRedactorScrubsKillmailSubmissionAPIErrorPayload(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	sink := &fakeErrorSink{}
+	rep := newPrivacyReporter(sink, &now)
+
+	body, err := json.Marshal(map[string]any{
+		"rawText": "2026.12.28 23:37:25\nVictim: Herkules\nDestroyed: Reiver\nSystem: J51|221\nDamage Taken: 100\nInvolved parties:\nName: Morgoth (laid the final blow)\nDamage Done: 60\nName: WingmanAlpha\nDamage Done: 40\n",
+		"attribution": map[string]any{
+			"source":            "ghost_protocol",
+			"victimCharacterId": "2112120207",
+			"attackers": []map[string]any{
+				{"seq": 0, "characterId": "2112120508"},
+				{"seq": 1, "characterId": "0xdeadbeef01"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := `reapers-arsenal API 400 (bad_request) [POST /api/killboard/v4/submissions]: {"error":"bad"} (payload: ` + string(body) + `)`
+	rep.Report(ErrorReport{
+		Category:  "killmail",
+		ErrorCode: "killmail_upload_failed",
+		Summary:   summary,
+		Detail: map[string]any{
+			"victimCharacterId": "2112120207",
+			"character_id":      "0xdeadbeef01",
+			"victim_id":         2001,
+		},
+	})
+	if sent, sendErr := rep.SendPending(context.Background(), ""); sendErr != nil || !sent {
+		t.Fatalf("send failed: sent=%v err=%v", sent, sendErr)
+	}
+	raw, _ := json.Marshal(sink.reports)
+	out := string(raw)
+	for _, secret := range []string{"Herkules", "Morgoth", "WingmanAlpha", "2112120207", "2112120508", "0xdeadbeef01", "2001"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("redacted telemetry leaked %q: %s", secret, out)
+		}
+	}
+	if !strings.Contains(out, RedactedMarker) {
+		t.Fatalf("expected %q in scrubbed output: %s", RedactedMarker, out)
+	}
+}

@@ -26,9 +26,11 @@ import (
 
 // Default failure-handling parameters for GhostProtocol / sync backoff and circuit breaking.
 const (
-	DefaultMaxConsecutiveFailures = 5
-	DefaultBackoffInitial         = 5 * time.Second
-	DefaultBackoffMax             = 60 * time.Second
+	DefaultMaxConsecutiveFailures   = 5
+	DefaultBackoffInitial           = 5 * time.Second
+	DefaultBackoffMax               = 60 * time.Second
+	defaultKillmailRateBackoffInit = 15 * time.Second
+	defaultKillmailRateBackoffMax  = 5 * time.Minute
 )
 
 type stepMode int
@@ -58,7 +60,7 @@ type ArsenalTarget interface {
 	CreateSystems(ctx context.Context, fence arsenal.WorldFence, systems map[string]string, idempotencyKey string) error
 	SubmitSystemSurvey(ctx context.Context, fence arsenal.WorldFence, systemID string, survey arsenal.SystemSurveyRequest, idempotencyKey string) error
 	CreateConnection(ctx context.Context, fence arsenal.WorldFence, req arsenal.ConnectionCreateRequest, idempotencyKey string) error
-	SubmitKillmail(ctx context.Context, rawText string) (*arsenal.KillmailSubmissionResponse, error)
+	SubmitKillmail(ctx context.Context, sub arsenal.KillmailSubmission) (*arsenal.KillmailSubmissionResponse, error)
 	SubmitMiningLog(ctx context.Context, sub arsenal.MiningLogSubmission) (*arsenal.MiningLogReceipt, error)
 	SubmitIndustryCatalog(ctx context.Context, kind string, records []json.RawMessage) error
 }
@@ -159,9 +161,10 @@ type Syncer struct {
 	knownConns        map[string]bool
 	surveyedHashes    map[string]string
 	surveyedNeighbors map[string]bool // recordID -> whether last neighbor survey had visited=true
-	submittedKills    map[string]bool
-	loggedUnmapped    map[string]bool // killmail.Unmapped.Signature -> already written to the log file
-	miningSince       int64           // newest mining message time already submitted (unix seconds)
+	submittedKills  map[string]bool
+	loggedUnmapped  map[string]bool // killmail.Unmapped.Signature -> already written to the log file
+	killmailBreaker *telemetry.Breaker
+	miningSince     int64 // newest mining message time already submitted (unix seconds)
 	cachedWorldID     string
 	triggerCh         chan struct{}
 	retryCh           chan struct{}
@@ -237,6 +240,7 @@ func New(opts Options) *Syncer {
 		surveyedNeighbors: make(map[string]bool),
 		submittedKills:    make(map[string]bool),
 		loggedUnmapped:    make(map[string]bool),
+		killmailBreaker:   telemetry.NewBreaker(DefaultMaxConsecutiveFailures, defaultKillmailRateBackoffInit, defaultKillmailRateBackoffMax),
 		triggerCh:         make(chan struct{}, 1),
 		retryCh:           make(chan struct{}, 1),
 	}
@@ -271,6 +275,7 @@ func (s *Syncer) SetAuthenticated(auth bool, preferredCharacter string) {
 		s.status.ActiveWorldVersion = 0
 		s.status.LastError = ""
 		s.clearAllPipeTimeouts()
+		s.killmailBreaker.Rearm()
 	}
 	st := s.copyStatusLocked()
 	s.mu.Unlock()
@@ -343,6 +348,7 @@ func (s *Syncer) RefreshCLI(cli ghost.ResolvedCLI) {
 func (s *Syncer) Rearm() Status {
 	s.mu.Lock()
 	s.resetBackoffLocked()
+	s.killmailBreaker.Rearm()
 	s.status.LastError = ""
 	s.lastSyncAttempt = time.Time{}
 	s.status.LastSyncMessage = "Re-armed — checking GhostProtocol…"
@@ -1136,10 +1142,13 @@ func (s *Syncer) syncKillmails(ctx context.Context, charName string) string {
 			unmapped = append(unmapped, u)
 			s.logUnmappedOnce(u)
 		}
-		n, note := s.submitKillCandidates(ctx, res.Candidates)
+		n, note, rateLimited := s.submitKillCandidates(ctx, res.Candidates)
 		submitted += n
 		if note != "" {
 			lastNote = note
+		}
+		if rateLimited {
+			break
 		}
 	}
 	if pipeTimedOut {
@@ -1196,17 +1205,28 @@ func (s *Syncer) logUnmappedOnce(u killmail.Unmapped) {
 	s.reportCollectionError("killmail", "unmapped_kill_report", u.Reason, detail)
 }
 
-func (s *Syncer) submitKillCandidates(ctx context.Context, candidates []killmail.Candidate) (int, string) {
+func (s *Syncer) submitKillCandidates(ctx context.Context, candidates []killmail.Candidate) (int, string, bool) {
 	submitted := 0
 	var note string
 	for _, cand := range candidates {
+		now := s.now()
 		s.mu.Lock()
 		already := s.submittedKills[cand.DedupeKey]
 		s.mu.Unlock()
 		if already {
 			continue
 		}
-		_, err := s.arsenal.SubmitKillmail(ctx, cand.RawText)
+		if wait := s.killmailBreaker.RetryRemaining(now); wait > 0 {
+			return submitted, fmt.Sprintf("Killmail upload paused (rate limited) — retrying in %s", formatRetryDuration(wait)), true
+		}
+		sub := arsenal.KillmailSubmission{RawText: cand.RawText, Attribution: cand.Attribution}
+		_, err := s.arsenal.SubmitKillmail(ctx, sub)
+		if err != nil && arsenal.IsRateLimited(err) {
+			hdrDelay, _ := arsenal.RetryAfterDuration(err)
+			delay := s.killmailBreaker.DeferBackoff(err, hdrDelay, s.now())
+			log.Printf("WARN killmail upload rate limited (%s); backing off %s", cand.DedupeKey, formatRetryDuration(delay))
+			return submitted, fmt.Sprintf("Killmail upload paused (rate limited) — retrying in %s", formatRetryDuration(delay)), true
+		}
 		if err != nil && !arsenal.IsDuplicateKill(err) {
 			log.Printf("ERROR killmail upload (%s): %v", cand.DedupeKey, err)
 			s.reportCollectionError("killmail", "killmail_upload_failed", err.Error(), nil)
@@ -1216,11 +1236,12 @@ func (s *Syncer) submitKillCandidates(ctx context.Context, candidates []killmail
 		s.mu.Lock()
 		s.submittedKills[cand.DedupeKey] = true
 		s.mu.Unlock()
+		s.killmailBreaker.RecordSuccess()
 		if err == nil {
 			submitted++
 		}
 	}
-	return submitted, note
+	return submitted, note, false
 }
 
 // syncMining pushes new `(mining)` lines from the in-game log window to Reapers Arsenal Industry.
